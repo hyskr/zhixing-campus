@@ -341,7 +341,11 @@
     font-size: 14px;
     line-height: 1.8;
   }
-  .no-account button {
+  .login-update-actions button {
+    min-height: 44px;
+    padding-inline: 4px;
+  }
+  .no-account > button {
     min-height: 48px !important;
     font-size: 14px !important;
     padding: 0 24px !important;

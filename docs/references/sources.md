@@ -179,3 +179,8 @@ Android 平台桥接为本项目实现，依照 Tauri 移动插件和 Android Ke
 
 - [课程通知与课件列表](https://github.com/s1y4x1/BJTU-course-assistant/commit/2fb99b0ccb9b6fe2a7391204839f2b0bff77612a)、[空通知处理](https://github.com/s1y4x1/BJTU-course-assistant/commit/340beca)、[通知正文换行](https://github.com/s1y4x1/BJTU-course-assistant/commit/ee2cb668bb6d27aee4b92cccacde9062201af168)。课程详情按对应的智慧课程 ID 请求在读课程公告，展开后显示发布人、时间及正文。空字符串结果按暂无通知处理。
 - [课件大小以字节计](https://github.com/s1y4x1/BJTU-course-assistant/commit/23d7c110e662b4b33b2bc4b5a28cf1a6c9e32756)。课件树使用学生目录提供的文件和层级。目录内缺少下载地址时，用同课程、同资源分类的补充列表匹配 rpId。只给两侧均明确开放下载的既有文件补充地址和大小。
+
+## 2026-11-29 上游维护与 TLS 证书链
+
+- [KMP 81889415](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/tree/81889415)、[Android ce454267](https://github.com/wan300/bjtu_mis_Android/tree/ce454267)、[课程助手 3e526e0c](https://github.com/s1y4x1/BJTU-course-assistant/tree/3e526e0c) 的吸收范围、对应实现与验证结果见 [上游维护对照](../research/upstream-20261129.md)。
+- 校园客户端内置 [DigiCert 官方中间证书](https://cacerts.digicert.com/GeoTrustG2TLSCNRSA4096SHA2562022CA1.crt)。离线测试使用 Android 项目保存的 [MIS 叶证书与 DigiCert Global Root G2](https://github.com/wan300/bjtu_mis_Android/blob/ce454267/android/app/src/test/resources/fixtures/tls/mis_leaf_and_root.pem)。

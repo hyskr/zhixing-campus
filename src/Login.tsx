@@ -1,3 +1,4 @@
+import { LoginUpdateActions } from "./AppUpdater";
 import { isAndroid } from "./platform";
 import { useErrorState } from "./ui";
 import { Input } from "@/components/motion/input";
@@ -267,6 +268,7 @@ export default function LoginModal({
           <ShieldCheck size={14} />
           按所选方式保存凭据；“仅本次使用”不保存密码与登录 Cookie
         </p>
+        <LoginUpdateActions />
       </form>
     </Modal>
   );

@@ -21,6 +21,7 @@ mod quick_login;
 mod reminders;
 mod settings;
 mod sso;
+mod tls;
 #[cfg(desktop)]
 mod tray;
 mod updates;
@@ -102,7 +103,7 @@ fn new_session(
         reqwest::header::ACCEPT_LANGUAGE,
         "zh-CN,zh;q=0.9,en;q=0.8".parse().unwrap(),
     );
-    let client = Client::builder()
+    let client = tls::campus_client_builder()
         .cookie_provider(cookies.clone())
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(35))

@@ -1299,6 +1299,33 @@ h3:not(.typeset *) {
   flex-direction: column;
   gap: 22px;
 }
+.login-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 4px 12px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.login-update-actions [role="status"]:empty {
+  display: none;
+}
+.login-update-actions button {
+  background: transparent;
+  border: 0;
+  padding: 4px 0;
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+.login-update-actions button:hover {
+  text-decoration: underline;
+}
+.login-update-actions button:disabled {
+  color: var(--muted-foreground);
+  cursor: default;
+}
 .no-account p {
   color: #687069;
 }

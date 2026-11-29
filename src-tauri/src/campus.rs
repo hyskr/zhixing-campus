@@ -138,7 +138,7 @@ pub fn normalize_mail(root: &Value) -> Result<Value, String> {
 pub async fn inbox(session: &Session) -> Result<Value, String> {
     let sid = mail_session(session).await?;
     let root=mailbox::json_call(session,&sid,"mbox:listThreads",json!({"start":0,"limit":100,"summaryWindowSize":100,"mode":"count","order":"date","desc":true,"returnTotal":true,"returnTag":false,"fid":1,"mboxa":"","topFirst":true})).await?;
-    let mut result = normalize_mail(&root)?;
+    let result = normalize_mail(&root)?;
     let sid = cached_mail_sid(session)?.unwrap_or(sid);
     let folders = session
         .client
@@ -153,13 +153,17 @@ pub async fn inbox(session: &Session) -> Result<Value, String> {
             ("sid", sid.as_str()),
             ("stats", "true"),
             ("threads", "true"),
-        ])
-        .send()
-        .await
-        .map_err(network_error)?
-        .json::<Value>()
-        .await
-        .map_err(network_error)?;
+        ]);
+    Ok(inbox_with_folder_stats(result, folders).await)
+}
+
+async fn inbox_with_folder_stats(mut result: Value, request: reqwest::RequestBuilder) -> Value {
+    let Ok(response) = request.send().await.and_then(|r| r.error_for_status()) else {
+        return result;
+    };
+    let Ok(folders) = response.json::<Value>().await else {
+        return result;
+    };
     if let Some(count) = folders["var"]
         .as_array()
         .and_then(|rows| rows.get(1))
@@ -167,7 +171,7 @@ pub async fn inbox(session: &Session) -> Result<Value, String> {
     {
         result["unread"] = json!(count)
     }
-    Ok(result)
+    result
 }
 pub fn shortcut(name: &str) -> Option<&'static str> {
     match name {
@@ -390,7 +394,7 @@ pub async fn reconnect(
         .map_err(|e| e.to_string())?
         .get_password()
         .map_err(|_| "请先保存校园网上网密码")?;
-    let client = Client::builder()
+    let client = tls::campus_client_builder()
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(network_error)?;
@@ -534,7 +538,7 @@ pub async fn environment_diagnostics(
     state: tauri::State<'_, CampusState>,
 ) -> Result<Vec<Value>, String> {
     let mut results = vec![];
-    let client = Client::builder()
+    let client = tls::campus_client_builder()
         .timeout(Duration::from_secs(8))
         .build()
         .unwrap();
@@ -593,6 +597,19 @@ pub async fn prime_mail_baseline(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn unavailable_folder_stats_preserve_list_and_unread_count() {
+        let rows = normalize_mail(&json!({"code":"S_OK","total":20,"var":[
+            {"id":"unread"},{"id":"read","flags":{"read":true}}
+        ]}))
+        .unwrap();
+        let failed_request = reqwest::Client::new().post("invalid URL");
+        let result = inbox_with_folder_stats(rows, failed_request).await;
+        assert_eq!(result["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(result["total"], 20);
+        assert_eq!(result["unread"], 1);
+    }
+
     #[tokio::test]
     async fn concurrent_mail_recovery_reuses_sid_rotated_by_another_request() {
         let session = new_session(

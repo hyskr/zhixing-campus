@@ -308,7 +308,7 @@ pub(super) async fn finish_authentication(
 }
 
 pub async fn logout(session: &Session) {
-    if let Ok(client) = Client::builder()
+    if let Ok(client) = tls::campus_client_builder()
         .cookie_provider(session.cookies.clone())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(15))

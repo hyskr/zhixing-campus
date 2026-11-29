@@ -247,7 +247,7 @@ async fn follow_entry(
     Err("学校登录跳转次数过多，请稍后重试".into())
 }
 pub async fn enter_from_mis(session: &Session) -> Result<(), String> {
-    let client = Client::builder()
+    let client = tls::campus_client_builder()
         .cookie_provider(session.cookies.clone())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(35))

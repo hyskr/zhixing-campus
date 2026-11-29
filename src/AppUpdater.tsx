@@ -255,39 +255,6 @@ function useUpdaterState() {
       feedback(`重启失败，请退出并重新打开应用：${String(error)}`, "error");
     }
   }
-  return {
-    version,
-    release,
-    phase,
-    supported,
-    canInstall: isAndroid ? !!release?.apkUrl : !!update.current,
-    apkPath,
-    cancel: () => invoke("cancel_android_update"),
-    progress,
-    checkedAt,
-    inspect,
-    install,
-    restart,
-  };
-}
-const UpdaterContext = createContext<ReturnType<typeof useUpdaterState> | null>(
-  null,
-);
-export function AppUpdaterProvider({ children }: { children: ReactNode }) {
-  return (
-    <UpdaterContext.Provider value={useUpdaterState()}>
-      {children}
-    </UpdaterContext.Provider>
-  );
-}
-export default function AppUpdateSettings() {
-  const state = useContext(UpdaterContext)!;
-  const { phase, release, supported, canInstall, version, progress } = state;
-  const feedback = useFeedback();
-  const busy = ["checking", "downloading", "installing"].includes(phase);
-  const percent = progress.total
-    ? Math.min(100, Math.floor((progress.loaded / progress.total) * 100))
-    : undefined;
   async function releases() {
     try {
       if (isTauri()) await openUrl(release?.url ?? RELEASES_URL);
@@ -301,6 +268,96 @@ export default function AppUpdateSettings() {
       feedback(String(error), "error");
     }
   }
+  return {
+    version,
+    release,
+    phase,
+    supported,
+    canInstall: isAndroid ? !!release?.apkUrl : !!update.current,
+    apkPath,
+    cancel: () => invoke("cancel_android_update"),
+    progress,
+    checkedAt,
+    inspect,
+    releases,
+    install,
+    restart,
+  };
+}
+const UpdaterContext = createContext<ReturnType<typeof useUpdaterState> | null>(
+  null,
+);
+export function useAppUpdater() {
+  return useContext(UpdaterContext);
+}
+
+export function LoginUpdateActions({
+  showReleases = false,
+}: {
+  showReleases?: boolean;
+}) {
+  const updater = useAppUpdater();
+  if (!updater) return null;
+  const { version, phase, release, supported } = updater;
+  const status = {
+    idle: "",
+    checking: "正在检查…",
+    available: "",
+    latest: "已是最新版本",
+    downloading: "正在下载",
+    installing: "正在安装",
+    installed: "重启后生效",
+    error: "更新未完成",
+  }[phase];
+  return (
+    <div className="login-update-actions">
+      <span>v{version}</span>
+      <span role="status">{status}</span>
+      {phase === "available" && release ? (
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new Event("campus:open-updates"))}
+        >
+          发现新版本 {release.version} · 查看更新
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            disabled={
+              supported === null ||
+              ["checking", "downloading", "installing", "installed"].includes(phase)
+            }
+            onClick={() => void updater.inspect()}
+          >
+            检查更新
+          </button>
+          {showReleases && (
+            <button type="button" onClick={() => void updater.releases()}>
+              发布页面
+            </button>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+export function AppUpdaterProvider({ children }: { children: ReactNode }) {
+  return (
+    <UpdaterContext.Provider value={useUpdaterState()}>
+      {children}
+    </UpdaterContext.Provider>
+  );
+}
+export default function AppUpdateSettings() {
+  const state = useAppUpdater()!;
+  const feedback = useFeedback();
+  const { phase, release, supported, canInstall, version, progress } = state;
+  const busy = ["checking", "downloading", "installing"].includes(phase);
+  const percent = progress.total
+    ? Math.min(100, Math.floor((progress.loaded / progress.total) * 100))
+    : undefined;
   const status = {
     idle: "检查 GitHub Release 上的最新正式版本。",
     checking: "正在检查更新…",
@@ -380,7 +437,7 @@ export default function AppUpdateSettings() {
         {phase === "installed" && (
           <Button onClick={() => void state.restart()}>重启应用</Button>
         )}
-        <Button variant="ghost" onClick={() => void releases()}>
+        <Button variant="ghost" onClick={() => void state.releases()}>
           <ExternalLink size={14} />
           发布页面
         </Button>

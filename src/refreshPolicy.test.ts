@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { needsRefresh } from "./refreshPolicy";
+import { needsRefresh, shouldReuseInFlightSync } from "./refreshPolicy";
 import { emptyData } from "./types";
 const now = Date.parse("2026-10-26T12:00:00+08:00");
 it("首次启动没有缓存时刷新", () => {
@@ -33,4 +33,13 @@ it("部分同步不将失败模块标记为新鲜缓存", () => {
   expect(needsRefresh(data, "all", now)).toBe(true);
   expect(needsRefresh(data, "grades", now)).toBe(true);
   expect(needsRefresh(data, "mail", now)).toBe(false);
+});
+
+it("仅在已完成的同步成功并覆盖请求范围时复用", () => {
+  expect(shouldReuseInFlightSync("mail", "mail", true)).toBe(true);
+  expect(shouldReuseInFlightSync("all", "mail", true)).toBe(true);
+  expect(shouldReuseInFlightSync("mail", "all", true)).toBe(false);
+  expect(shouldReuseInFlightSync("mail", "grades", true)).toBe(false);
+  expect(shouldReuseInFlightSync("all", "mail", false)).toBe(false);
+  expect(shouldReuseInFlightSync("mail", "mail", false)).toBe(false);
 });

@@ -38,3 +38,5 @@
 - [0.22.0：作业归档、课表导出与回放续传](releases/0.22.0.md) · [Android 0.22.0](releases/android-0.22.0.md)
 - [0.22.1 上传修复与界面调整](releases/0.22.1.md) · [Android 0.22.1](releases/android-0.22.1.md) · [界面 0.22.2](releases/frontend/0.22.2.md)
 - [0.23.0：桌面全幅重构、自适应详情与移动端优化](releases/0.23.0.md) · [Android 0.23.0](releases/android-0.23.0.md) · [界面 0.23.0](releases/frontend/0.23.0.md)
+- [2026-11-29 上游维护与 MIS 证书链](research/upstream-20261129.md)
+- [0.23.1 校园连接与登录前更新](releases/0.23.1.md) · [Android 0.23.1](releases/android-0.23.1.md) · [界面 0.23.1](releases/frontend/0.23.1.md)

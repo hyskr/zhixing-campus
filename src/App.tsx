@@ -1,6 +1,7 @@
 import { bindTabSwipe } from "./tabSwipe";
 import {
   needsRefresh,
+  shouldReuseInFlightSync,
   refreshScopes,
   mobileRefreshScopes,
   mobileRefreshAge,
@@ -65,6 +66,7 @@ import {
   ManualCaptchaRequired,
   withCampusSession,
 } from "./service";
+import { LoginUpdateActions } from "./AppUpdater";
 import LoginModal from "./Login";
 import Assignments from "./Assignments";
 import LearningResources from "./LearningResources";
@@ -130,7 +132,7 @@ export default function App() {
   const syncFlight = useRef<{
     accountId: string;
     scope: string;
-    promise: Promise<void>;
+    promise: Promise<boolean>;
   } | null>(null);
   const [automaticSync, setAutomaticSync] = useState(false);
   const [refreshIssue, setRefreshIssue] = useState<{
@@ -153,6 +155,7 @@ export default function App() {
   const [updatesRequest, setUpdatesRequest] = useState(0);
   useEffect(() => {
     const open = () => {
+      setLogin(null);
       setUpdatesRequest((value) => value + 1);
       setPage("settings");
     };
@@ -506,10 +509,10 @@ export default function App() {
     while (syncFlight.current) {
       if (automatic) return;
       const flight = syncFlight.current;
-      await flight.promise;
+      const succeeded = await flight.promise;
       if (
         flight.accountId === target.id &&
-        (flight.scope === scope || flight.scope === "all")
+        shouldReuseInFlightSync(flight.scope, scope, succeeded)
       )
         return;
     }
@@ -526,7 +529,7 @@ export default function App() {
     target: Account,
     scope: string,
     automatic: boolean,
-  ) {
+  ): Promise<boolean> {
     syncGate.current = true;
     setSyncing(true);
     setAutomaticSync(automatic);
@@ -551,6 +554,7 @@ export default function App() {
           },
         }));
         setToast("演示数据已刷新；添加校园账号可同步真实数据");
+        return true;
       } else {
         const result = await syncCampus(
           target.id,
@@ -623,6 +627,7 @@ export default function App() {
                 }
               : undefined,
           );
+        return result.failures.length === 0;
       }
     } catch (error) {
       if (automatic)
@@ -641,6 +646,7 @@ export default function App() {
         error instanceof ManualCaptchaRequired
       )
         if (!automatic) setLogin({ studentId: target.id });
+      return false;
     } finally {
       syncGate.current = false;
       setSyncing(false);
@@ -1118,6 +1124,7 @@ export default function App() {
                 <Plus size={16} />
                 添加校园账号
               </Button>
+              <LoginUpdateActions showReleases />
             </div>
           ) : (
             <div key={`${account.id}-${page}`} className="page-content">

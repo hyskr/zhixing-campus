@@ -23,77 +23,81 @@ fn checked(root: Value) -> Result<Value, String> {
 fn retryable_json(func: &str) -> bool {
     matches!(func, "mbox:listMessages" | "mbox:listThreads")
 }
+enum MailCall<'a> {
+    Json {
+        func: &'a str,
+        body: Value,
+    },
+    Form {
+        path: &'a str,
+        fields: &'a [(&'a str, &'a str)],
+    },
+}
+
+impl MailCall<'_> {
+    async fn request(&self, session: &Session, sid: &str, origin: &str) -> Result<Value, String> {
+        let (path, retryable) = match self {
+            Self::Json { func, .. } => ("/coremail/s/json", retryable_json(func)),
+            Self::Form { path, .. } => (*path, *path == "/coremail/XT/jsp/readMessage.jsp"),
+        };
+        let mut sid = sid.to_owned();
+        for attempt in 0..2 {
+            let request = session
+                .client
+                .post(format!("{origin}{path}"))
+                .query(&[("sid", &sid)])
+                .header("Origin", origin)
+                .header("X-Requested-With", "XMLHttpRequest")
+                .header("Referer", format!("{origin}/coremail/main.jsp?sid={sid}"));
+            let request = match self {
+                Self::Json { func, body } => request.query(&[("func", func)]).json(body),
+                Self::Form { fields, .. } => request.form(fields),
+            };
+            let response = request.send().await.map_err(network_error)?;
+            if is_login_url(response.url()) {
+                return Err(AUTH_EXPIRED.into());
+            }
+            let may_renew = attempt == 0 && retryable;
+            if may_renew && response.status() == reqwest::StatusCode::INTERNAL_SERVER_ERROR {
+                sid = campus::renew_mail_session(session, &sid).await?;
+                continue;
+            }
+            let root = response
+                .error_for_status()
+                .map_err(network_error)?
+                .json::<Value>()
+                .await
+                .map_err(network_error)?;
+            if may_renew && expired_code(&root) {
+                sid = campus::renew_mail_session(session, &sid).await?;
+                continue;
+            }
+            return checked(root);
+        }
+        unreachable!()
+    }
+}
+
 pub(crate) async fn json_call(
     session: &Session,
     sid: &str,
     func: &str,
     body: Value,
 ) -> Result<Value, String> {
-    let mut sid = sid.to_string();
-    for attempt in 0..2 {
-        let response = session
-            .client
-            .post(format!("{ORIGIN}/coremail/s/json"))
-            .query(&[("sid", sid.as_str()), ("func", func)])
-            .header("Origin", ORIGIN)
-            .header("X-Requested-With", "XMLHttpRequest")
-            .header("Referer", format!("{ORIGIN}/coremail/main.jsp?sid={sid}"))
-            .json(&body)
-            .send()
-            .await
-            .map_err(network_error)?;
-        if is_login_url(response.url()) {
-            return Err(AUTH_EXPIRED.into());
-        }
-        let root = response
-            .error_for_status()
-            .map_err(network_error)?
-            .json::<Value>()
-            .await
-            .map_err(network_error)?;
-        if attempt == 0 && expired_code(&root) && retryable_json(func) {
-            sid = campus::renew_mail_session(session, &sid).await?;
-            continue;
-        }
-        return checked(root);
-    }
-    unreachable!()
+    MailCall::Json { func, body }
+        .request(session, sid, ORIGIN)
+        .await
 }
+
 pub(super) async fn form_call(
     session: &Session,
     sid: &str,
     path: &str,
     fields: &[(&str, &str)],
 ) -> Result<Value, String> {
-    let mut sid = sid.to_string();
-    for attempt in 0..2 {
-        let response = session
-            .client
-            .post(format!("{ORIGIN}{path}"))
-            .query(&[("sid", sid.as_str())])
-            .header("Origin", ORIGIN)
-            .header("X-Requested-With", "XMLHttpRequest")
-            .header("Referer", format!("{ORIGIN}/coremail/main.jsp?sid={sid}"))
-            .form(fields)
-            .send()
-            .await
-            .map_err(network_error)?;
-        if is_login_url(response.url()) {
-            return Err(AUTH_EXPIRED.into());
-        }
-        let root = response
-            .error_for_status()
-            .map_err(network_error)?
-            .json::<Value>()
-            .await
-            .map_err(network_error)?;
-        if attempt == 0 && expired_code(&root) && path == "/coremail/XT/jsp/readMessage.jsp" {
-            sid = campus::renew_mail_session(session, &sid).await?;
-            continue;
-        }
-        return checked(root);
-    }
-    unreachable!()
+    MailCall::Form { path, fields }
+        .request(session, sid, ORIGIN)
+        .await
 }
 fn strings(value: &Value) -> Vec<String> {
     if let Some(items) = value.as_array() {
@@ -356,6 +360,86 @@ pub async fn mail_upload(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn http_500_retries_mail_reads_with_renewed_sid_and_never_replays_writes() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let mut cookies = CookieStore::default();
+        cookies
+            .parse(
+                "Coremail.sid=renewed; Secure; Path=/",
+                &Url::parse(ORIGIN).unwrap(),
+            )
+            .unwrap();
+        let mut session = new_session(cookies, "10001", Arc::default(), Arc::default()).unwrap();
+        session.client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).await.unwrap();
+                let mut length = 0;
+                loop {
+                    let mut header = String::new();
+                    reader.read_line(&mut header).await.unwrap();
+                    if header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some((name, value)) = header.split_once(':') {
+                        if name.eq_ignore_ascii_case("Content-Length") {
+                            length = value.trim().parse::<usize>().unwrap();
+                        }
+                    }
+                }
+                reader.read_exact(&mut vec![0; length]).await.unwrap();
+                let reply = if request_line.contains("sid=renewed") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"code\":\"S_OK\"}"
+                } else {
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                stream.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        for call in [
+            MailCall::Json {
+                func: "mbox:listThreads",
+                body: json!({}),
+            },
+            MailCall::Form {
+                path: "/coremail/XT/jsp/readMessage.jsp",
+                fields: &[],
+            },
+        ] {
+            assert_eq!(
+                call.request(&session, "old", &origin).await.unwrap()["code"],
+                "S_OK"
+            );
+        }
+        for call in [
+            MailCall::Form {
+                path: "/coremail/XT/jsp/compose.jsp",
+                fields: &[],
+            },
+            MailCall::Json {
+                func: "mbox:compose",
+                body: json!({"action":"deliver"}),
+            },
+        ] {
+            assert!(call
+                .request(&session, "old", &origin)
+                .await
+                .unwrap_err()
+                .contains("HTTP 500"));
+        }
+        server.abort();
+    }
+
     #[test]
     fn security_expiry_is_retryable_only_for_mail_reads() {
         assert!(expired_code(&json!({"code":"FA_SECURITY"})));

@@ -1,6 +1,6 @@
 [package]
 name = "zhixing-campus"
-version = "0.23.0"
+version = "0.23.1"
 description = "北京交通大学校园信息客户端"
 edition = "2021"
 default-run = "zhixing-campus"
@@ -21,6 +21,9 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rustls-pki-types = "1"
+webpki-roots = "0.26"
 mime_guess = "2"
 zip = { version = "4.6", default-features = false }
 tempfile = "3"
@@ -48,7 +51,8 @@ tauri-plugin-hot-update = "=0.1.1"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
-reqwest = { version = "0.12", features = ["cookies", "json", "charset", "stream", "multipart"] }
+rustls-native-certs = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots", "http2", "macos-system-configuration", "cookies", "json", "charset", "stream", "multipart"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
@@ -57,12 +61,13 @@ tauri-plugin-window-state = "2"
 [target.'cfg(target_os = "android")'.dependencies]
 tauri-plugin-haptics = "2"
 tauri-plugin-android-installer = "=0.1.0"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "charset", "stream", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "cookies", "json", "charset", "stream", "multipart"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
+sha2 = "0.10"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 
 

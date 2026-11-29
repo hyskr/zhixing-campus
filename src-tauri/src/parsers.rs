@@ -339,6 +339,9 @@ pub fn fill_course_resource_links(student: &mut Value, direct: &Value) {
             row[*key].as_str().map(str::trim).filter(|s| !s.is_empty())) else { continue };
         file["resUrl"] = json!(crate::learning::absolute_url(url));
         if let Ok(bytes) = string(&row["rpSize"]).parse::<u64>() {
+            if bytes == 0 {
+                continue;
+            }
             let size = if bytes >= 1024 * 1024 {
                 format!("{:.2} MiB", bytes as f64 / (1024.0 * 1024.0))
             } else if bytes >= 1024 {
@@ -390,8 +393,9 @@ pub fn resource_categories(course_id: &str, course: &str) -> Vec<Value> {
 pub fn resource_size(value: &Value) -> String {
     let raw = string(value);
     match raw.parse::<f64>() {
-        Ok(number) if number > 0.0 => format!("{number:.2} MB"),
-        _ => raw,
+        Ok(number) if number.is_finite() && number > 0.0 => format!("{number:.2} MB"),
+        Ok(_) => String::new(),
+        Err(_) => raw,
     }
 }
 pub fn smart_response(body: &str) -> Result<Value, String> {
@@ -518,6 +522,28 @@ mod tests {
                 ))
                 .collect::<String>()
         )
+    }
+    #[test]
+    fn resource_sizes_distinguish_unknown_from_formatted_values() {
+        for value in [
+            json!(0),
+            json!("0.0"),
+            json!(-1),
+            json!("NaN"),
+            json!("inf"),
+        ] {
+            assert_eq!(resource_size(&value), "");
+        }
+        assert_eq!(resource_size(&json!("1.20 MiB")), "1.20 MiB");
+        assert_eq!(resource_size(&json!(2)), "2.00 MB");
+    }
+    #[test]
+    fn zero_byte_link_metadata_preserves_student_size() {
+        let mut student = json!({"resList":[{"rpId":"1","stu_download":"2","rpSize":"1.20 MiB"}]});
+        let direct = json!({"resList":[{"rpId":"1","stu_download":"2","resUrl":"https://example.com/file","rpSize":0}]});
+        fill_course_resource_links(&mut student, &direct);
+        assert_eq!(student["resList"][0]["resUrl"], "https://example.com/file");
+        assert_eq!(student["resList"][0]["rpSize"], "1.20 MiB");
     }
     #[test]
     fn current_course_name_excludes_week_and_place() {

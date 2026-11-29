@@ -42,3 +42,11 @@ export function mobileRefreshAge(scope: string, preferences: Preferences) {
   if (scope === "grades") return preferences.gradeInterval * 60_000;
   return refreshAge[scope] ?? refreshAge.all;
 }
+
+export function shouldReuseInFlightSync(
+  flightScope: string,
+  requestedScope: string,
+  succeeded: boolean,
+) {
+  return succeeded && (flightScope === "all" || flightScope === requestedScope);
+}
