@@ -1,9 +1,9 @@
 {
-  "version": "0.23.0",
-  "versionCode": 23000,
-  "notes": "# 知行 Campus Android 0.23.0\n\n- 全面优化移动端页面布局与紧凑密度，修复主视图区高度折叠导致各页面内容显示不全的问题。\n- 统一全应用下划线标签栏、徽章/状态标签/计数胶囊与四套界面风格（含移动端夜间模式适配）。\n- 重构移动端课表顶部控制栏、单列通栏作业卡片与固定底栏详情页、校园网设备堆叠卡片，并在学业成绩总览中恢复加权均分与绩点展示。\n- 优化校园邮箱移动端文件夹标签、吸顶阅读工具栏与正文附件操作触控体验。\n",
-  "date": "2026-11-26T05:56:59.088Z",
-  "size": 31172701,
-  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.23.0",
-  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.23.0/zhixing-campus_0.23.0_android-arm64.apk"
+  "version": "0.23.1",
+  "versionCode": 23001,
+  "notes": "# 知行 Campus Android 0.23.1\n\n- 修复 MIS 漏发中间证书时的连接失败。Android 安装包内置所需中间证书，连接时仍校验完整证书链和学校域名。\n- 欢迎页和登录窗口提供检查更新入口，登录受阻时也能查看新版本并进入安装流程。\n- 手动刷新可接续失败的后台同步。邮箱读取遇到 HTTP 500 时更新会话并重试一次，统计服务异常时仍可查看已读取的邮件。\n- 课件大小为零时显示“未知大小”，补充下载地址时保留已有的有效大小。\n",
+  "date": "2026-11-29T10:58:53.853Z",
+  "size": 32006625,
+  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.23.1",
+  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.23.1/zhixing-campus_0.23.1_android-arm64.apk"
 }
