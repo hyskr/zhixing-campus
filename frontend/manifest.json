@@ -1,10 +1,10 @@
 {
-  "version": "0.23.0",
-  "createdAt": "2026-11-26T05:54:22.033163563Z",
-  "minShellVersion": "0.23.0",
+  "version": "0.23.1",
+  "createdAt": "2026-11-29T10:55:15.975019211Z",
+  "minShellVersion": "0.23.1",
   "archive": {
-    "url": "https://github.com/hyskr/zhixing-campus/releases/download/frontend-v0.23.0/bundle-0.23.0.tar.gz",
-    "sha256": "2e6a7ef4117aae54430728ac886b337dcbaa3d10a12a420fc39b3ff6150399bf",
-    "size": 17271148
+    "url": "https://github.com/hyskr/zhixing-campus/releases/download/frontend-v0.23.1/bundle-0.23.1.tar.gz",
+    "sha256": "77fc977c21711d51bd53202e1cccea1d3db8d0e03af511daa811f961aa4ec839",
+    "size": 17271840
   }
 }
