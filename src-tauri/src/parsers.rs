@@ -30,6 +30,50 @@ pub fn required(value: &Value, field: &str) -> Result<String, String> {
         Ok(result)
     }
 }
+pub fn smart_error_message(root: &Value) -> String {
+    ["MSG", "ERRMSG", "message", "msg"]
+        .iter()
+        .filter_map(|key| root[*key].as_str())
+        .map(str::trim)
+        .find(|value| !value.is_empty())
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn is_empty_list_response(root: &Value, field: &str, require_zero_total: bool) -> bool {
+    let empty = match root.get(field) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(value)) => value.trim().is_empty(),
+        Some(Value::Array(items)) => items.is_empty(),
+        _ => false,
+    };
+    let zero = match root.get("total") {
+        Some(Value::Number(n)) => n.as_u64() == Some(0),
+        Some(Value::String(n)) => n.trim() == "0" || (!require_zero_total && n.trim().is_empty()),
+        None | Some(Value::Null) => !require_zero_total,
+        _ => false,
+    };
+    empty && zero
+}
+
+fn smart_list<'a>(
+    root: &'a Value,
+    field: &str,
+    require_zero_total: bool,
+) -> Result<&'a [Value], String> {
+    let status = string(&root["STATUS"]);
+    if status.is_empty() || status == "0" {
+        return list(root, field);
+    }
+    let legacy_empty = status == "2";
+    if (legacy_empty || smart_error_message(root) == "没有数据")
+        && is_empty_list_response(root, field, require_zero_total && !legacy_empty)
+    {
+        return Ok(&[]);
+    }
+    Err("智慧课程平台返回失败，已保留上次数据".into())
+}
+
 pub fn list<'a>(root: &'a Value, field: &str) -> Result<&'a [Value], String> {
     let status = string(&root["STATUS"]);
     if status == "2" {
@@ -288,7 +332,7 @@ pub fn schedule(
 }
 pub fn smart_courses(root: &Value) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
-    for item in list(root, "courseList")? {
+    for item in smart_list(root, "courseList", true)? {
         required(item, "id")?;
         required(item, "name")?;
         result.push(item.clone());
@@ -296,7 +340,9 @@ pub fn smart_courses(root: &Value) -> Result<Vec<Value>, String> {
     Ok(result)
 }
 pub fn homework_rows(root: &Value) -> Result<&[Value], String> {
-    let field = if root["courseNoteList"].is_array() {
+    let field = if root["courseNoteList"].is_array()
+        || (root.get("courseNoteList").is_some() && !root["list"].is_array())
+    {
         "courseNoteList"
     } else {
         "list"
@@ -304,8 +350,9 @@ pub fn homework_rows(root: &Value) -> Result<&[Value], String> {
     if !root[field].is_array() && string(&root["total"]) == "0" && string(&root["STATUS"]) == "0" {
         return Ok(&[]);
     }
-    list(root, field)
+    smart_list(root, field, false)
 }
+
 pub fn homework(root: &Value, kind: usize, fallback_course: &Value) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
     for item in homework_rows(root)? {
@@ -573,6 +620,57 @@ mod tests {
                 .is_empty()
         );
     }
+    #[test]
+    fn smart_empty_lists_require_consistent_message_rows_and_total() {
+        let empty_course = json!({"STATUS":"1","ERRMSG":"没有数据","total":0,"courseList":null});
+        assert!(smart_courses(&empty_course).unwrap().is_empty());
+        let empty_homework = json!({"STATUS":"1","MSG":"没有数据","courseNoteList":""});
+        assert!(homework_rows(&empty_homework).unwrap().is_empty());
+        assert!(smart_courses(&empty_homework).is_err());
+        assert!(smart_courses(&json!({"STATUS":"2","total":3})).is_err());
+        assert!(homework_rows(&json!({"STATUS":"1","MSG":"没有数据","total":3})).is_err());
+        assert!(
+            homework_rows(&json!({"STATUS":"1","MSG":"没有数据","courseNoteList":"错误"})).is_err()
+        );
+        assert!(homework_rows(&json!({"STATUS":"1","courseNoteList":[]})).is_err());
+    }
+    #[test]
+    fn smart_status_two_accepts_only_consistent_empty_lists() {
+        for root in [
+            json!({"STATUS":"2"}),
+            json!({"STATUS":"2","total":null,"courseList":null,"courseNoteList":""}),
+            json!({"STATUS":"2","total":"","courseList":[],"courseNoteList":[]}),
+            json!({"STATUS":"2","total":0}),
+        ] {
+            assert!(smart_courses(&root).unwrap().is_empty());
+            assert!(homework_rows(&root).unwrap().is_empty());
+        }
+        for root in [
+            json!({"STATUS":"2","total":3}),
+            json!({"STATUS":"2","total":0,"courseList":[{}],"courseNoteList":[{}]}),
+        ] {
+            assert!(smart_courses(&root).is_err());
+            assert!(homework_rows(&root).is_err());
+        }
+    }
+    #[test]
+    fn smart_null_total_is_optional_only_for_empty_homework() {
+        let root = json!({"STATUS":"1","ERRMSG":"没有数据","total":null,"courseNoteList":null});
+        assert!(homework_rows(&root).unwrap().is_empty());
+        assert!(smart_courses(&root).is_err());
+    }
+    #[test]
+    fn smart_message_prefers_first_nonblank_string() {
+        assert_eq!(
+            smart_error_message(&json!({"MSG":" 学校消息 ","ERRMSG":"其他"})),
+            "学校消息"
+        );
+        assert_eq!(
+            smart_error_message(&json!({"MSG":"  ","ERRMSG":1,"message":"原因","msg":"其他"})),
+            "原因"
+        );
+    }
+
     #[test]
     fn grade_updates_keep_identity_and_retakes_are_not_dropped() {
         let grade = json!({"name":"高等数学","term":"2025-2026-1","credits":"5","score":"80"});

@@ -161,7 +161,7 @@ pub(super) async fn detail_data(
         return Err("学校未返回作业详情，请重试".into());
     }
     let detail = &root["homeWork"];
-    let mut result = json!({"content":if detail["content"].is_null(){string(&raw["content"])}else{string(&detail["content"])},"attachments":root["picList"].as_array().unwrap_or(&Vec::new()).iter().enumerate().map(|(i,v)|attachment(v,i)).collect::<Vec<_>>(),"submittedContent":"","submittedAttachments":[],"submittedAt":string(&raw["subTime"]),"status":string(&raw["subStatus"]),"score":string(&raw["stu_score"]),"comment":string(&raw["returnContent"]),"openedAt":string(&raw["open_date"]),"deadline":string(&raw["end_time"]),"repeatAllowed":string(&raw["is_repeat"])!="0","submitCount":raw["submitCount"],"allCount":raw["allCount"],"reviewStatus":if string(&raw["pyNum"]).parse::<u64>().unwrap_or(0)>0{"已批改"}else{"未批改"},"reviewError":""});
+    let mut result = json!({"content":resolve_homework_content(&detail["content"], &raw["content"]),"attachments":root["picList"].as_array().unwrap_or(&Vec::new()).iter().enumerate().map(|(i,v)|attachment(v,i)).collect::<Vec<_>>(),"submittedContent":"","submittedAttachments":[],"submittedAt":string(&raw["subTime"]),"status":string(&raw["subStatus"]),"score":string(&raw["stu_score"]),"comment":string(&raw["returnContent"]),"openedAt":string(&raw["open_date"]),"deadline":string(&raw["end_time"]),"repeatAllowed":string(&raw["is_repeat"])!="0","submitCount":raw["submitCount"],"allCount":raw["allCount"],"reviewStatus":if string(&raw["pyNum"]).parse::<u64>().unwrap_or(0)>0{"已批改"}else{"未批改"},"reviewError":""});
     let sn = string(&raw["snId"]);
     if !sn.is_empty() {
         let response=session.client.get(format!("{SMART}/course/courseWorkInfo.shtml"))
@@ -196,7 +196,154 @@ pub struct UploadedFile {
     pub name: String,
     pub size: u64,
     pub visit_name: String,
+    #[serde(default)]
+    pub url: String,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UploadUrlStatus {
+    Valid,
+    Expired,
+    Unknown,
+}
+
+impl UploadUrlStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Valid => "valid",
+            Self::Expired => "expired",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+const UNKNOWN_ATTACHMENT: &str = "无法确认作业附件是否有效，请检查网络后重试";
+
+fn upload_probe_builder(session: Option<&Session>) -> reqwest::ClientBuilder {
+    // 重定向可能指向登录页或校外主机，探测只判断原地址的状态码。
+    let builder = tls::campus_client_builder()
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none());
+    match session {
+        Some(session) => builder.cookie_provider(session.cookies.clone()),
+        None => builder,
+    }
+}
+
+async fn probe_upload_url(client: &Client, url: &str) -> UploadUrlStatus {
+    let Ok(url) = Url::parse(url) else {
+        return UploadUrlStatus::Unknown;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || !url
+            .host_str()
+            .is_some_and(|host| host == "123.121.147.7" || host.ends_with(".bjtu.edu.cn"))
+    {
+        return UploadUrlStatus::Unknown;
+    }
+    let Ok(response) = client
+        .get(url)
+        .header("Cache-Control", "no-cache")
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+    else {
+        return UploadUrlStatus::Unknown;
+    };
+    let status = response.status();
+    drop(response);
+    if status.is_success() {
+        UploadUrlStatus::Valid
+    } else if status == reqwest::StatusCode::NOT_FOUND {
+        UploadUrlStatus::Expired
+    } else {
+        UploadUrlStatus::Unknown
+    }
+}
+
+async fn probe_upload_urls(client: &Client, urls: &[String]) -> HashMap<String, UploadUrlStatus> {
+    let mut statuses: HashMap<_, _> = urls
+        .iter()
+        .cloned()
+        .map(|url| (url, UploadUrlStatus::Unknown))
+        .collect();
+    let mut pending = tokio::task::JoinSet::new();
+    let mut urls = statuses.keys().cloned().collect::<Vec<_>>().into_iter();
+    loop {
+        while pending.len() < 6 {
+            let Some(url) = urls.next() else { break };
+            let client = client.clone();
+            pending.spawn(async move {
+                let status = probe_upload_url(&client, &url).await;
+                (url, status)
+            });
+        }
+        match pending.join_next().await {
+            Some(Ok((url, status))) => {
+                statuses.insert(url, status);
+            }
+            Some(Err(_)) => continue,
+            None => return statuses,
+        }
+    }
+}
+
+async fn verify_submission_attachments(
+    client: &Client,
+    files: &[UploadedFile],
+) -> Result<(), String> {
+    let urls: Vec<_> = files
+        .iter()
+        .map(|file| {
+            if file.url.trim().is_empty() {
+                absolute_url(&file.visit_name)
+            } else {
+                file.url.trim().to_owned()
+            }
+        })
+        .collect();
+    let statuses = probe_upload_urls(client, &urls).await;
+    let expired: Vec<_> = files
+        .iter()
+        .zip(&urls)
+        .filter(|(_, url)| statuses[*url] == UploadUrlStatus::Expired)
+        .map(|(file, _)| file.name.as_str())
+        .collect();
+    if !expired.is_empty() {
+        return Err(format!(
+            "附件已失效，请重新上传后再提交：{}",
+            expired.join("、")
+        ));
+    }
+    if statuses
+        .values()
+        .any(|status| *status == UploadUrlStatus::Unknown)
+    {
+        return Err(UNKNOWN_ATTACHMENT.into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn check_upload_urls(
+    username: String,
+    urls: Vec<String>,
+    state: tauri::State<'_, CampusState>,
+) -> Result<HashMap<String, String>, String> {
+    let session = get_session(&state, &username).ok();
+    let Ok(client) = upload_probe_builder(session.as_ref()).build() else {
+        return Ok(urls
+            .into_iter()
+            .map(|url| (url, "unknown".into()))
+            .collect());
+    };
+    Ok(probe_upload_urls(&client, &urls)
+        .await
+        .into_iter()
+        .map(|(url, status)| (url, status.as_str().to_owned()))
+        .collect())
+}
+
 pub fn upload_item(file: &UploadedFile) -> Value {
     let (stem, ext) = file
         .name
@@ -223,8 +370,21 @@ async fn upload_data(session: &Session, name: &str, data: &str) -> Result<Value,
     upload_bytes(session, name, bytes).await
 }
 
-fn upload_rejection(message: String) -> String {
-    if ["未登录", "请先登录", "请重新登录", "会话已过期", "登录已失效"].iter().any(|marker| message.contains(marker)) {
+fn upload_rejection(root: &Value) -> String {
+    let message = parsers::smart_error_message(root);
+    if message.is_empty() {
+        return "学校未返回上传地址".into();
+    }
+    if [
+        "未登录",
+        "请先登录",
+        "请重新登录",
+        "会话已过期",
+        "登录已失效",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
+    {
         AUTH_EXPIRED.into()
     } else {
         message
@@ -289,12 +449,7 @@ pub(super) async fn upload_bytes(
     })?;
     let visit = string(&root["visitName"]).trim().to_owned();
     if visit.is_empty() {
-        let message = ["ERRMSG", "message", "msg"]
-            .iter()
-            .map(|key| string(&root[*key]))
-            .find(|value| !value.is_empty())
-            .unwrap_or_else(|| "学校未返回上传地址".into());
-        return Err(upload_rejection(message));
+        return Err(upload_rejection(&root));
     }
     let normalized = visit.replace('\\', "/");
     let path = normalized
@@ -340,6 +495,12 @@ pub(super) async fn submit_data(
     if string(&raw["subStatus"]) == "已提交" && string(&raw["is_repeat"]) == "0" {
         return Err("该作业不允许重复提交".into());
     }
+    if !files.is_empty() {
+        let client = upload_probe_builder(Some(session))
+            .build()
+            .map_err(|_| UNKNOWN_ATTACHMENT)?;
+        verify_submission_attachments(&client, files).await?;
+    }
     let file_list = serde_json::to_string(&files.iter().map(upload_item).collect::<Vec<_>>())
         .map_err(|e| e.to_string())?;
     let response = session
@@ -374,8 +535,9 @@ pub(super) async fn submit_data(
     }
     let root = parsers::smart_response(&body)?;
     if root["flag"] != true && string(&root["flag"]) != "success" {
-        return Err(if !string(&root["ERRMSG"]).is_empty() {
-            string(&root["ERRMSG"])
+        let message = parsers::smart_error_message(&root);
+        return Err(if !message.is_empty() {
+            message
         } else {
             "学校未确认提交成功，请刷新作业状态后再操作".into()
         });
@@ -445,7 +607,7 @@ pub(super) async fn space_data(session: &Session, query: &str) -> Result<Vec<Val
             return Err(AUTH_EXPIRED.into());
         }
         root = parsers::smart_response(&body)?;
-        let message = format!("{} {}", string(&root["ERRMSG"]), string(&root["message"]));
+        let message = parsers::smart_error_message(&root);
         if message.contains("登录") || message.contains("不合法") {
             return Err(AUTH_EXPIRED.into());
         }
@@ -570,14 +732,125 @@ pub async fn inline_image(
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
 
+fn resolve_homework_content(
+    detail_content: &serde_json::Value,
+    list_content: &serde_json::Value,
+) -> String {
+    let primary = string(detail_content);
+    if primary.trim().is_empty() {
+        string(list_content)
+    } else {
+        primary
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_homework_content_falls_back_on_null_or_blank() {
+        let fallback = serde_json::json!("<p>列表正文</p>");
+        assert_eq!(
+            resolve_homework_content(&serde_json::Value::Null, &fallback),
+            "<p>列表正文</p>"
+        );
+        assert_eq!(
+            resolve_homework_content(&serde_json::json!(""), &fallback),
+            "<p>列表正文</p>"
+        );
+        assert_eq!(
+            resolve_homework_content(&serde_json::json!("  \n\t "), &fallback),
+            "<p>列表正文</p>"
+        );
+        assert_eq!(
+            resolve_homework_content(&serde_json::json!("<p>详情正文</p>"), &fallback),
+            "<p>详情正文</p>"
+        );
+    }
     #[test]
     fn upload_preserves_school_file_errors() {
-        assert_eq!(upload_rejection("文件类型不合法".into()), "文件类型不合法");
-        assert_eq!(upload_rejection("请先登录智慧课程平台".into()), AUTH_EXPIRED);
+        assert_eq!(
+            upload_rejection(&json!({"MSG":"文件类型不合法","ERRMSG":"其他"})),
+            "文件类型不合法"
+        );
+        assert_eq!(
+            upload_rejection(&json!({"MSG":"请先登录智慧课程平台","message":"其他"})),
+            AUTH_EXPIRED
+        );
     }
+    #[tokio::test]
+    async fn attachment_checks_use_only_headers_and_preserve_error_priority() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let client = upload_probe_builder(None)
+            .no_proxy()
+            .resolve("uploads.bjtu.edu.cn", addr)
+            .build()
+            .unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut request = BufReader::new(stream);
+                    let mut line = String::new();
+                    request.read_line(&mut line).await.unwrap();
+                    let status = match line.split_whitespace().nth(1).unwrap() {
+                        "/ok" => "200 OK",
+                        "/gone" => "404 Not Found",
+                        "/redirect" => "302 Found\r\nLocation: /ok",
+                        _ => "500 Internal Server Error",
+                    };
+                    let response = format!("HTTP/1.1 {status}\r\nContent-Length: 10000000\r\n\r\n");
+                    request
+                        .get_mut()
+                        .write_all(response.as_bytes())
+                        .await
+                        .unwrap();
+                    // 等客户端释放连接；响应体始终未发送。
+                    while request.read_line(&mut String::new()).await.unwrap_or(0) > 0 {}
+                });
+            }
+        });
+        let file = |path: &str| UploadedFile {
+            url: format!("http://uploads.bjtu.edu.cn:{}/{path}", addr.port()),
+            name: path.into(),
+            size: 1,
+            visit_name: String::new(),
+        };
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let legacy: UploadedFile = serde_json::from_value(json!({
+                "name":"旧记录","size":1,"visitName":file("ok").url
+            }))
+            .unwrap();
+            assert!(verify_submission_attachments(&client, &[legacy])
+                .await
+                .is_ok());
+            let err = verify_submission_attachments(&client, &[file("error"), file("gone")])
+                .await
+                .unwrap_err();
+            assert_eq!(err, "附件已失效，请重新上传后再提交：gone");
+            for path in ["error", "redirect"] {
+                assert_eq!(
+                    verify_submission_attachments(&client, &[file(path)])
+                        .await
+                        .unwrap_err(),
+                    UNKNOWN_ATTACHMENT
+                );
+            }
+            assert_eq!(
+                probe_upload_url(&client, &format!("http://{addr}/ok"))
+                    .await
+                    .as_str(),
+                "unknown"
+            );
+        })
+        .await
+        .expect("仅探测响应头");
+        server.abort();
+    }
+
     #[test]
     fn submitted_review_keeps_text_score_comment_and_download_filename() {
         let page = r#"<div class="markContentLeft"><p>我的实验结论</p></div><input id="oldScore" value="92"><textarea id="pigaiContent">分析完整</textarea><div class="homeworkContent" onclick="downloadFile('/rp/test.pdf','实验报告.pdf','17')"></div>"#;
@@ -598,6 +871,7 @@ mod tests {
             name: "实验 + 报告.pdf".into(),
             size: 28,
             visit_name: "/rp/test.pdf".into(),
+            url: String::new(),
         };
         let item = upload_item(&file);
         assert_eq!(

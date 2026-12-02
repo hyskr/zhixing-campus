@@ -58,6 +58,7 @@ import {
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Accounts, Grades, Overview, Schedule } from "./Pages";
 import { icons, Modal, SyncButton } from "./ui";
+import { currentTeachingWeek } from "./courseWeeks";
 import { applySync, loadStore, saveStore } from "./storage";
 import {
   syncCampus,
@@ -198,6 +199,7 @@ export default function App() {
   const account =
     store.accounts.find((a) => a.id === store.activeId) ?? store.accounts[0];
   const data = store.data[account?.id] ?? emptyData();
+  const liveWeek = currentTeachingWeek(data, now, account?.demo);
   function updateAccountData(fn: (value: typeof data) => typeof data) {
     const id = account?.id;
     if (id) setStore(store => store.data[id] ? {...store,data:{...store.data,[id]:fn(store.data[id])}} : store);
@@ -936,7 +938,7 @@ export default function App() {
             onDownloads={() => navigate("downloads")}
             page={page}
             account={account}
-            week={data.currentWeek}
+            week={liveWeek}
             now={now}
             busy={syncing || mobileRefreshing}
             background={automaticSync && !mobileRefreshing}
@@ -1141,7 +1143,12 @@ export default function App() {
                 />
               )}
               {page === "schedule" && (
-                <Schedule data={data} query={query} onCourse={setCourseName} />
+                <Schedule
+                  data={data}
+                  query={query}
+                  demo={account.demo}
+                  onCourse={setCourseName}
+                />
               )}
               {page === "grades" && (
                 <Grades data={data} query={query} onCourse={setCourseName} />
@@ -1246,7 +1253,7 @@ export default function App() {
                 }))}
                   key={account.id}
                   account={account}
-                  currentWeek={data.currentWeek}
+                  currentWeek={liveWeek}
                   onLoginRequired={() => setLogin({ studentId: account.id })}
                 />
               )}

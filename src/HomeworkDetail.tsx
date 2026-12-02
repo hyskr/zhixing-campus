@@ -5,7 +5,7 @@ import { useFeedback } from "./ui";
 import { AnimatedBadge } from "@/components/motion/animated-badge";
 import { Loader } from "@/components/motion/loader";
 import { Tabs, TabsList, TabsTrigger } from "@/components/motion/tabs";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/motion/button";
 import {
   Clock3,
@@ -36,6 +36,15 @@ import RichContent from "./RichContent";
 import UploadPanel from "./UploadPanel";
 import { fullDate, Modal } from "./ui";
 import { formatBytes } from "./Downloads";
+import { Check, ChevronUp } from "lucide-react";
+import { getLinks } from "./learning";
+import {
+  copyHomeworkDetail,
+  getPreferredCopyFormat,
+  HOMEWORK_COPY_FORMATS,
+  setPreferredCopyFormat,
+  type HomeworkCopyFormat,
+} from "./homeworkCopy";
 export default function HomeworkDetail({
   account,
   item,
@@ -61,6 +70,100 @@ export default function HomeworkDetail({
     [confirm, setConfirm] = useState(false),
     [submitting, setSubmitting] = useState(false);
   const [version, setVersion] = useState(0);
+  const [copyFormat, setCopyFormat] = useState<HomeworkCopyFormat>(() =>
+    getPreferredCopyFormat(),
+  );
+  const [copyMenuOpen, setCopyMenuOpen] = useState(false);
+  const [alignCopyLeft, setAlignCopyLeft] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const copySplitRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setCopyMenuOpen(false);
+  }, [loading, tab]);
+
+  useEffect(() => {
+    if (!copyMenuOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (
+        copySplitRef.current &&
+        !copySplitRef.current.contains(event.target as Node)
+      ) {
+        setCopyMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setCopyMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [copyMenuOpen]);
+
+  const activeCopyOption =
+    HOMEWORK_COPY_FORMATS.find((option) => option.id === copyFormat) ??
+    HOMEWORK_COPY_FORMATS[0];
+
+  async function handleCopyHomework(format: HomeworkCopyFormat) {
+    if (!detail || copying) return;
+    setCopying(true);
+    try {
+      let copyAttachments = detail.attachments.map((att) => ({
+        name: att.name,
+        url: att.url,
+      }));
+      if (
+        !account.demo &&
+        detail.attachments.some((att) => !/^https?:\/\//i.test(att.url || ""))
+      ) {
+        try {
+          const resolved = await getLinks(
+            account,
+            attachmentLinks(detail.attachments),
+          );
+          if (resolved.length > 0) {
+            copyAttachments = resolved.map((entry, idx) => ({
+              name: entry.name || copyAttachments[idx]?.name || "附件",
+              url: entry.url || copyAttachments[idx]?.url,
+            }));
+          }
+        } catch {
+          // Fall back to raw attachment metadata if link resolution fails.
+        }
+      }
+      const result = await copyHomeworkDetail(
+        {
+          course: item.course,
+          title: item.title,
+          contentHtml: detail.content || item.rawContent || item.content || "",
+          attachments: copyAttachments,
+        },
+        format,
+      );
+      setPreferredCopyFormat(format);
+      setCopyFormat(format);
+      setCopyMenuOpen(false);
+      if (result.usedFallbackText) {
+        setMessage("当前环境不支持富文本剪贴板，已改按纯文本复制");
+      } else {
+        const label =
+          HOMEWORK_COPY_FORMATS.find((option) => option.id === format)?.label ??
+          "内容";
+        setMessage(`已复制为 ${label}`);
+      }
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setCopying(false);
+    }
+  }
   useEffect(() => {
     let active = true;
     setLoading(true);
@@ -388,6 +491,77 @@ export default function HomeworkDetail({
             刷新详情
           </Button>
           <div className="homework-detail-footer-actions">
+            {!loading && detail && tab === "作业要求" && (
+              <div
+                ref={copySplitRef}
+                className={`homework-copy-split${copyMenuOpen ? " is-open" : ""}`}
+              >
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="homework-copy-trigger"
+                  disabled={copying || submitting}
+                  aria-label={`复制为 ${activeCopyOption.label}`}
+                  onClick={() => void handleCopyHomework(copyFormat)}
+                >
+                  <Copy size={14} />
+                  {copying ? "复制中..." : `复制 ${activeCopyOption.label}`}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="homework-copy-toggle"
+                  disabled={copying || submitting}
+                  aria-haspopup="menu"
+                  aria-expanded={copyMenuOpen}
+                  aria-label="选择复制格式"
+                  onClick={() => {
+                    const rect = copySplitRef.current?.getBoundingClientRect();
+                    setAlignCopyLeft(!!rect && rect.right < 236);
+                    setCopyMenuOpen((open) => !open);
+                  }}
+                >
+                  <ChevronUp size={14} />
+                </Button>
+                {copyMenuOpen && (
+                  <div
+                    className={`homework-copy-menu${alignCopyLeft ? " is-align-left" : ""}`}
+                    role="menu"
+                    aria-label="复制格式"
+                  >
+                    {HOMEWORK_COPY_FORMATS.map((option) => {
+                      const active = option.id === copyFormat;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`homework-copy-option${active ? " is-active" : ""}`}
+                          disabled={copying}
+                          onClick={() => void handleCopyHomework(option.id)}
+                        >
+                          <span className="homework-copy-option-copy">
+                            <span className="homework-copy-option-title">
+                              {option.label}
+                            </span>
+                            <span className="homework-copy-option-desc">
+                              {option.description}
+                            </span>
+                          </span>
+                          {active && (
+                            <Check
+                              size={14}
+                              className="homework-copy-option-check"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             {!loading && detail && tab === "作业要求" && canSubmit && (
               <Button size="sm" onClick={() => setTab("提交作业")}>
                 <Send size={14} />

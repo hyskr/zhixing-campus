@@ -116,6 +116,13 @@ export default function Classrooms({
     [selected, setSelected] = useState<Classroom | null>(null);
   const [, setError] = useErrorState();
   const refreshResolvers = useRef<(() => void)[]>([]);
+  const previousWeekRef = useRef(currentWeek);
+  useEffect(() => {
+    if (week === String(previousWeekRef.current)) {
+      setWeek(String(currentWeek));
+    }
+    previousWeekRef.current = currentWeek;
+  }, [currentWeek, week]);
   const monday = teachingMonday(Date.now());
   const key = JSON.stringify([semester, week, building]);
   const cached = cache?.monday === monday ? cache.pages[key] : undefined;

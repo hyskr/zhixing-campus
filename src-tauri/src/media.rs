@@ -124,7 +124,7 @@ pub(crate) async fn ticket(
         return Err(AUTH_EXPIRED.into());
     }
     let root = parsers::smart_response(&body)?;
-    let message = format!("{} {}", string(&root["ERRMSG"]), string(&root["message"]));
+    let message = parsers::smart_error_message(&root);
     if message.contains("登录") || message.contains("不合法") {
         return Err(AUTH_EXPIRED.into());
     }

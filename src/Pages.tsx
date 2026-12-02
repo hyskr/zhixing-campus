@@ -2,7 +2,7 @@ import { CalendarExport } from "./CalendarExport";
 import MobileWeekSchedule from "./MobileWeekSchedule";
 import { useCompactLayout } from "./platform";
 import { currentCourseSlot } from "./currentCourse";
-import { isInWeek } from "./courseWeeks";
+import { currentTeachingWeek, isInWeek } from "./courseWeeks";
 import HomeShortcuts from "./HomeShortcuts";
 import {
   Tabs,
@@ -12,7 +12,7 @@ import {
 } from "@/components/motion/tabs";
 import { Card, CardContent } from "@/components/motion/card";
 import { Tooltip } from "@/components/motion/tooltip";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import HomeworkDetail from "./HomeworkDetail";
 import { byDeadline, homeworkState, useNow } from "./homework";
 import { Button } from "@/components/motion/button";
@@ -66,22 +66,32 @@ const NotebookIcon = FileText;
 export function Schedule({
   data,
   query,
+  demo = false,
   onCourse,
 }: {
   data: CampusData;
   query: string;
+  demo?: boolean;
   onCourse: (name: string) => void;
 }) {
   const compactLayout = useCompactLayout();
   const now = useNow();
+  const currentWeek = currentTeachingWeek(data, now, demo);
   const [selection, setSelection] = useState(false);
-  const [week, setWeek] = useState(data.currentWeek);
+  const [week, setWeek] = useState(currentWeek);
+  const previousWeekRef = useRef(currentWeek);
+  useEffect(() => {
+    if (week === previousWeekRef.current) {
+      setWeek(currentWeek);
+    }
+    previousWeekRef.current = currentWeek;
+  }, [currentWeek, week]);
   const [selected, setSelected] = useState<Course | null>(null);
   const monday = new Date();
   monday.setDate(
     monday.getDate() -
       ((monday.getDay() + 6) % 7) +
-      (week - data.currentWeek) * 7,
+      (week - currentWeek) * 7,
   );
   const courses = data.courses.filter(
     (c) =>
@@ -90,7 +100,7 @@ export function Schedule({
       isInWeek(c.weeks, week),
   );
   const slot =
-    !selection && week === data.currentWeek
+    !selection && week === currentWeek
       ? currentCourseSlot(now, periodTimes)
       : null;
   const ongoing = slot
@@ -142,7 +152,7 @@ export function Schedule({
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setWeek(data.currentWeek)}
+            onClick={() => setWeek(currentWeek)}
           >
             本周
           </Button>

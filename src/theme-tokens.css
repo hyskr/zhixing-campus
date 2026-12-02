@@ -1618,8 +1618,102 @@ body,
 .homework-detail-footer-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   margin-left: auto;
+}
+.homework-copy-split {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.homework-copy-trigger {
+  border-top-right-radius: 0 !important;
+  border-bottom-right-radius: 0 !important;
+  padding-right: 10px !important;
+}
+.homework-copy-toggle {
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+  border-left: 1px solid var(--border) !important;
+  padding-inline: 7px !important;
+  min-width: 28px !important;
+}
+.homework-copy-toggle svg {
+  transition: transform 0.16s ease;
+}
+.homework-copy-split.is-open .homework-copy-toggle svg {
+  transform: rotate(180deg);
+}
+.homework-copy-menu {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 0;
+  z-index: 30;
+  width: 220px;
+  max-width: calc(100vw - 32px);
+  padding: 6px;
+  border-radius: var(--campus-radius-md, 12px);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: 0 12px 28px -8px rgb(0 0 0 / 0.18), 0 4px 12px rgb(0 0 0 / 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.homework-copy-menu.is-align-left {
+  left: 0;
+  right: auto;
+}
+.homework-copy-option {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--campus-radius-sm, 8px);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.homework-copy-option:hover:not(:disabled),
+.homework-copy-option:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+.homework-copy-option.is-active {
+  background: var(--accent);
+}
+.homework-copy-option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.homework-copy-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.homework-copy-option-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--foreground);
+}
+.homework-copy-option-desc {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+.homework-copy-option-check {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--primary);
 }
 @media (min-width: 761px) and (min-height: 501px), (min-width: 961px) {
   .campus-modal:has(.homework-detail-shell) {
@@ -3172,8 +3266,36 @@ body,
   margin: auto;
   padding: 48px 20px;
 }
+.upload-record-name {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  min-width: 0;
+}
+.upload-record-name strong {
+  min-width: 0;
+}
+.upload-status-expired {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--danger-surface);
+  color: var(--danger);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.upload-record-heading button {
+  min-height: 36px;
+  margin-inline-start: auto;
+}
+.is-compact .upload-record-heading {
+  justify-content: flex-start;
+}
 .upload-record-heading {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 6px 12px;
   align-items: center;
   justify-content: space-between;
   margin: 20px 0 10px;
@@ -4621,9 +4743,13 @@ body,
     padding-top: 10px;
     padding-bottom: max(6px, var(--safe-bottom));
     gap: 8px;
+    flex-wrap: wrap;
   }
   .homework-detail-shell.is-compact .homework-detail-footer button {
     min-height: 38px;
+  }
+  .homework-detail-shell.is-compact .homework-copy-toggle {
+    padding-inline: 8px !important;
   }
 
   /* 8. Course space, materials & inline course replay */

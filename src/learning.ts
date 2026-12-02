@@ -1,6 +1,6 @@
 import { queueDownloads } from "./downloadFeedback";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import type {
   Account,
   Attachment,
@@ -143,6 +143,95 @@ export async function loadSpace(
     invoke("resource_space", { username: account.id, query }),
   );
 }
+export type UploadUrlStatus = "valid" | "expired" | "unknown";
+type UploadStatuses = Record<string, UploadUrlStatus>;
+const emptyStatuses: UploadStatuses = {};
+const uploadStatusCache = new Map<string, UploadStatuses>();
+const pendingChecks = new Map<string, Promise<UploadStatuses>>();
+const statusEvents = new EventTarget();
+
+export async function checkUploadUrls(
+  account: Account,
+  urls: string[],
+  options?: { fresh?: boolean },
+): Promise<UploadStatuses> {
+  const unique = [...new Set(urls)];
+  if (account.demo || !isTauri())
+    return Object.fromEntries(unique.map((url) => [url, "valid"]));
+
+  const id = account.id;
+  const key = (url: string) => JSON.stringify([id, url]);
+  const missing = unique.filter(
+    (url) =>
+      options?.fresh ||
+      (!uploadStatusCache.get(id)?.[url] && !pendingChecks.has(key(url))),
+  );
+  if (missing.length) {
+    const request = invoke<UploadStatuses>("check_upload_urls", {
+      username: id,
+      urls: missing,
+    })
+      .catch((): UploadStatuses => ({}))
+      .then((result) => {
+        const statuses = { ...uploadStatusCache.get(id) };
+        for (const url of missing) {
+          if (pendingChecks.get(key(url)) !== request) continue;
+          statuses[url] = result[url] ?? "unknown";
+          pendingChecks.delete(key(url));
+        }
+        uploadStatusCache.set(id, statuses);
+        statusEvents.dispatchEvent(new Event(id));
+        return statuses;
+      });
+    for (const url of missing) pendingChecks.set(key(url), request);
+  }
+
+  // 列表与手动刷新可能重叠，只取每个地址最后发起的检查结果。
+  for (;;) {
+    const pending = unique
+      .map((url) => pendingChecks.get(key(url)))
+      .filter(Boolean);
+    if (!pending.length) break;
+    await Promise.all(pending);
+  }
+  const statuses = uploadStatusCache.get(id) ?? emptyStatuses;
+  return Object.fromEntries(
+    unique.map((url) => [url, statuses[url] ?? "unknown"]),
+  );
+}
+
+export function useUploadStatuses(account: Account, files: UploadedFile[]) {
+  const statuses = useSyncExternalStore(
+    (notify) => {
+      statusEvents.addEventListener(account.id, notify);
+      return () => statusEvents.removeEventListener(account.id, notify);
+    },
+    () =>
+      account.demo || !isTauri()
+        ? emptyStatuses
+        : (uploadStatusCache.get(account.id) ?? emptyStatuses),
+  );
+  useEffect(() => {
+    void checkUploadUrls(
+      account,
+      files.map((file) => file.url),
+    );
+  }, [account, files]);
+  return statuses;
+}
+
+export function availableUploads(
+  files: UploadedFile[],
+  statuses: UploadStatuses,
+) {
+  return files.filter((file) => statuses[file.url] !== "expired");
+}
+
+export async function canReuseUpload(account: Account, file: UploadedFile) {
+  const statuses = await checkUploadUrls(account, [file.url], { fresh: true });
+  return statuses[file.url] !== "expired";
+}
+
 const cache = new Map<string, UploadedFile[]>();
 const storageKey = (id: string) => `zhixing.uploads.${id}`;
 function readUploads(id: string): UploadedFile[] {
@@ -163,7 +252,11 @@ export function useUploads(accountId: string) {
     window.addEventListener(`uploads:${accountId}`, handler);
     return () => window.removeEventListener(`uploads:${accountId}`, handler);
   }, [accountId]);
-  function update(next: UploadedFile[], persist = true) {
+  function update(
+    change: (files: UploadedFile[]) => UploadedFile[],
+    persist = true,
+  ) {
+    const next = change(readUploads(accountId));
     cache.set(accountId, next);
     if (persist)
       localStorage.setItem(storageKey(accountId), JSON.stringify(next));
@@ -179,6 +272,7 @@ export function useUploads(accountId: string) {
       );
     }
     window.dispatchEvent(new Event(`uploads:${accountId}`));
+    return next;
   }
   return { files, update };
 }

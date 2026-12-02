@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import type { Account, CampusData, Change, Homework, Page } from "./types";
 import { byDeadline, homeworkState, useNow } from "./homework";
-import { isInWeek } from "./courseWeeks";
+import { currentTeachingWeek, isInWeek } from "./courseWeeks";
 import { makeDemoMail } from "./demo";
 import { periodTimes, remaining } from "./ui";
 import HomeworkDetail from "./HomeworkDetail";
@@ -66,12 +66,13 @@ export default function HomeDashboard({
   const compact = useCompactLayout();
   const now = useNow(),
     day = new Date(now).getDay() || 7;
+  const currentWeek = currentTeachingWeek(data, now, account.demo);
   const [selected, setSelected] = useState<Homework | null>(null);
   const pending = data.homework
     .filter((item) => homeworkState(item, now) === "pending" && !data.ignoredHomework?.includes(item.id))
     .sort(byDeadline);
   const courses = data.courses.filter(
-    (item) => !item.selection && isInWeek(item.weeks, data.currentWeek),
+    (item) => !item.selection && isInWeek(item.weeks, currentWeek),
   );
   const today = courses
     .filter((item) => item.day === day)
@@ -139,7 +140,7 @@ export default function HomeDashboard({
               day: "numeric",
               weekday: "long",
             }).format(now)}{" "}
-            · 第 {data.currentWeek} 教学周
+            · 第 {currentWeek} 教学周
           </p>
         </div>
         <div className="home-heading-actions">

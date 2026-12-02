@@ -84,7 +84,7 @@ pub async fn course_notices(
     let mut requested_size = None::<usize>;
     loop {
         let root = notice_page(&session, &smart, &course_id, requested_size).await?;
-        let error = format!("{} {}", string(&root["message"]), string(&root["ERRMSG"]));
+        let error = parsers::smart_error_message(&root);
         if error.contains("未登录") || error.contains("重新登录") || error.contains("不合法")
         {
             return Err(AUTH_EXPIRED.into());

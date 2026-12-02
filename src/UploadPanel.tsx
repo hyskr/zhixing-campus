@@ -11,7 +11,13 @@ import { Checkbox } from "@/components/motion/checkbox";
 // 参考来源：参考上传记录保存、链接复制及附件复用的功能组织；界面与存储由本项目实现。
 // https://github.com/s1y4x1/BJTU-course-assistant/blob/3a7748fb558667b7d2e27ce4e502e1c350b5a553/modules/ve/uploader/saved-uploads.js
 // https://github.com/s1y4x1/BJTU-course-assistant/blob/3a7748fb558667b7d2e27ce4e502e1c350b5a553/modules/ve/uploader/index.js
-import { useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { Button } from "@/components/motion/button";
 import {
   Copy,
@@ -25,26 +31,59 @@ import {
 import { useFilePreview } from "./FilePreview";
 import type { Account, UploadedFile } from "./types";
 import { usePreferences } from "./preferences";
-import { copyLinks, downloadFiles, uploadFile, useUploads } from "./learning";
+import {
+  availableUploads,
+  canReuseUpload,
+  checkUploadUrls,
+  copyLinks,
+  downloadFiles,
+  uploadFile,
+  useUploads,
+  useUploadStatuses,
+} from "./learning";
 import { formatBytes } from "./Downloads";
 import { fullDate } from "./ui";
-export default function UploadPanel({
+interface UploadPanelProps {
+  account: Account;
+  noteId?: string;
+  selection?: UploadedFile[];
+  onSelection?: Dispatch<SetStateAction<UploadedFile[]>>;
+}
+
+export default function UploadPanel(props: UploadPanelProps) {
+  return <AccountUploads key={props.account.id} {...props} />;
+}
+
+function AccountUploads({
   account,
   noteId,
   selection,
   onSelection,
-}: {
-  account: Account;
-  noteId?: string;
-  selection?: UploadedFile[];
-  onSelection?: (files: UploadedFile[]) => void;
-}) {
+}: UploadPanelProps) {
   const compactLayout = useCompactLayout();
   const [moreFile, setMoreFile] = useState<UploadedFile | null>(null);
   const setMessage = useFeedback("success");
   const preview = useFilePreview();
   const { preferences } = usePreferences();
   const { files, update } = useUploads(account.id);
+  const statuses = useUploadStatuses(account, files);
+  const expiredCount = files.length - availableUploads(files, statuses).length;
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    if (
+      onSelection &&
+      selection?.some((file) => statuses[file.url] === "expired")
+    ) {
+      onSelection((current) => availableUploads(current, statuses));
+      setMessage("该文件在学校服务器已失效，请重新上传", "error");
+    }
+  }, [selection, onSelection, statuses, setMessage]);
   const [queue, setQueue] = useState<FileUploadItem[]>([]);
   const [busy, setBusy] = useState(false),
     [error, setError] = useErrorState();
@@ -63,7 +102,6 @@ export default function UploadPanel({
     setBusy(true);
     setError("");
     let records = [...files];
-    let selected = [...(selection ?? [])];
     try {
       for (let i = 0; i < values.length; i++) {
         const file = values[i];
@@ -83,19 +121,32 @@ export default function UploadPanel({
                 v.lastModified === file.lastModified,
             )
           : undefined;
-        const result =
-          known &&
+        const reusable = known && (await canReuseUpload(account, known));
+        if (!mounted.current) return;
+        const reuse =
+          reusable &&
           window.confirm(
             `“${file.name}”已有上传记录，是否直接复用？\n取消将重新上传。`,
-          )
-            ? known
-            : await uploadFile(account, file, noteId);
-        if (!records.some((f) => f.id === result.id)) {
-          records = [result, ...records];
-          update(records, preferences.saveUploads);
+          );
+        const result = reuse ? known : await uploadFile(account, file, noteId);
+        if (!reuse) {
+          const addRecord = (current: UploadedFile[]) => [
+            result,
+            ...current.filter(
+              (f) => f.id !== result.id && (reusable || f.id !== known?.id),
+            ),
+          ];
+          records = update(addRecord, preferences.saveUploads);
+          if (known?.url === result.url) {
+            await checkUploadUrls(account, [result.url], { fresh: true });
+          }
         }
-        if (!selected.some((f) => f.id === result.id)) selected.push(result);
-        onSelection?.(selected);
+        if (!mounted.current) return;
+        onSelection?.((current) =>
+          current.some((f) => f.id === result.id)
+            ? current
+            : [...current, result],
+        );
         setQueue((current) =>
           current.map((item) =>
             item.id === batch[i].id
@@ -136,13 +187,12 @@ export default function UploadPanel({
         ),
       ]);
   }
-  function toggle(file: UploadedFile) {
-    if (!onSelection) return;
-    onSelection(
-      selection?.some((f) => f.id === file.id)
-        ? selection.filter((f) => f.id !== file.id)
-        : [...(selection ?? []), file],
+  function toggle(file: UploadedFile, checked: boolean) {
+    if (!onSelection || statuses[file.url] === "expired") return;
+    onSelection((current) =>
+      checked ? [...current, file] : current.filter((f) => f.id !== file.id),
     );
+    if (checked) void checkUploadUrls(account, [file.url], { fresh: true });
   }
   async function action(fn: () => Promise<unknown>, success: string) {
     setError("");
@@ -155,10 +205,10 @@ export default function UploadPanel({
   }
   function removeRecord(file: UploadedFile) {
     update(
-      files.filter((f) => f.id !== file.id),
+      (current) => current.filter((f) => f.id !== file.id),
       preferences.saveUploads,
     );
-    onSelection?.((selection ?? []).filter((f) => f.id !== file.id));
+    onSelection?.((current) => current.filter((f) => f.id !== file.id));
   }
   return (
     <div className="upload-area">
@@ -200,6 +250,20 @@ export default function UploadPanel({
           已上传文件 <span className="count-pill">{files.length}</span>
         </h3>
         {onSelection && <span>勾选作为本次作业附件</span>}
+        {expiredCount > 0 && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() =>
+              update(
+                (current) => availableUploads(current, statuses),
+                preferences.saveUploads,
+              )
+            }
+          >
+            清理失效记录（{expiredCount}）
+          </Button>
+        )}
       </div>
       {!files.length && (
         <p className="quiet-empty">上传成功的文件会显示在这里。</p>
@@ -213,6 +277,7 @@ export default function UploadPanel({
             tabIndex={0}
             onClick={() => preview(file, account)}
             onKeyDown={(event) => {
+              if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 preview(file, account);
@@ -230,13 +295,19 @@ export default function UploadPanel({
                 <Checkbox
                   aria-label={`选择附件 ${file.name}`}
                   checked={!!selection?.some((f) => f.id === file.id)}
-                  onCheckedChange={() => toggle(file)}
+                  disabled={statuses[file.url] === "expired"}
+                  onCheckedChange={(checked) => toggle(file, checked)}
                 />
               </span>
             )}
             <FileText size={18} />
             <div className="file-row-info">
-              <strong>{file.name}</strong>
+              <div className="upload-record-name">
+                <strong>{file.name}</strong>
+                {statuses[file.url] === "expired" && (
+                  <span className="upload-status-expired">已失效</span>
+                )}
+              </div>
               <small>
                 {formatBytes(file.size)} · {fullDate(file.uploadedAt)}
               </small>

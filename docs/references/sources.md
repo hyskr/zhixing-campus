@@ -184,3 +184,7 @@ Android 平台桥接为本项目实现，依照 Tauri 移动插件和 Android Ke
 
 - [KMP 81889415](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/tree/81889415)、[Android ce454267](https://github.com/wan300/bjtu_mis_Android/tree/ce454267)、[课程助手 3e526e0c](https://github.com/s1y4x1/BJTU-course-assistant/tree/3e526e0c) 的吸收范围、对应实现与验证结果见 [上游维护对照](../research/upstream-20261129.md)。
 - 校园客户端内置 [DigiCert 官方中间证书](https://cacerts.digicert.com/GeoTrustG2TLSCNRSA4096SHA2562022CA1.crt)。离线测试使用 Android 项目保存的 [MIS 叶证书与 DigiCert Global Root G2](https://github.com/wan300/bjtu_mis_Android/blob/ce454267/android/app/src/test/resources/fixtures/tls/mis_leaf_and_root.pem)。
+
+## 2026-12-06 上游维护跟进
+
+两次巡检覆盖 11 个仓库，课程助手从 `3e526e0c` 经 `e1274d94` 更新至 `9e276e5b`，KMP 主分支从 `81889415` 更新至 `1bd26b1c`。本轮吸收实时周次、作业正文与复制、智慧课程空列表解析、上传错误提示和附件校验。[课程助手源码](https://github.com/s1y4x1/BJTU-course-assistant/tree/9e276e5b) · [KMP 源码](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/tree/1bd26b1c) · [12 月 2 日与 6 日上游维护对照](../research/upstream-20261206.md)

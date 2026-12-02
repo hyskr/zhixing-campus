@@ -515,7 +515,7 @@ async fn smart_json(
             value["sessionId"] = json!(id);
         }
     }
-    let message = format!("{} {}", string(&value["ERRMSG"]), string(&value["message"]));
+    let message = parsers::smart_error_message(&value);
     if message.contains("未登录") || message.contains("重新登录") || message.contains("不合法")
     {
         return Err(AUTH_EXPIRED.into());
@@ -1154,6 +1154,7 @@ pub fn run() {
             learning::homework_detail,
             learning::submit_homework,
             learning::upload_file,
+            learning::check_upload_urls,
             learning::resource_space,
             learning::resource_links,
             learning::learning_status,
