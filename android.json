@@ -1,9 +1,9 @@
 {
-  "version": "0.23.1",
-  "versionCode": 23001,
-  "notes": "# 知行 Campus Android 0.23.1\n\n- 修复 MIS 漏发中间证书时的连接失败。Android 安装包内置所需中间证书，连接时仍校验完整证书链和学校域名。\n- 欢迎页和登录窗口提供检查更新入口，登录受阻时也能查看新版本并进入安装流程。\n- 手动刷新可接续失败的后台同步。邮箱读取遇到 HTTP 500 时更新会话并重试一次，统计服务异常时仍可查看已读取的邮件。\n- 课件大小为零时显示“未知大小”，补充下载地址时保留已有的有效大小。\n",
-  "date": "2026-11-29T10:58:53.853Z",
-  "size": 32006625,
-  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.23.1",
-  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.23.1/zhixing-campus_0.23.1_android-arm64.apk"
+  "version": "0.23.2",
+  "versionCode": 23002,
+  "notes": "# 知行 Campus Android 0.23.2\n\n- 首页和课表按北京时间每周一推算当前教学周，离线也能查看本周课程。\n- 作业详情正文为空时显示列表正文。底部复制菜单适配窄屏，可选 Markdown、富文本、纯文本或 HTML，并记住上次选择。剪贴板不支持富文本时自动复制纯文本。\n- 智慧课程可显示大写 `MSG` 字段中的错误提示，也能识别学校返回的空课程和空作业列表。\n- 勾选已上传的作业附件时重新检查链接，失效记录可从手机清理。提交前再次校验，链接失效时提示文件名，暂时无法验证时提示重试。\n",
+  "date": "2026-12-07T06:23:23.145Z",
+  "size": 32064849,
+  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.23.2",
+  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.23.2/zhixing-campus_0.23.2_android-arm64.apk"
 }
