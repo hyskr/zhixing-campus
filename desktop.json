@@ -1,23 +1,23 @@
 {
-  "version": "0.23.1",
-  "notes": "# 知行 Campus 0.23.1\n\n- 修复学校 MIS 漏发中间证书导致的连接失败，登录和同步时会自动补齐证书链，并校验证书有效期、域名和受信任的根证书。\n- 欢迎页和登录窗口可查看当前版本、检查更新。发现新版本后可直接打开更新说明。\n- 手动刷新等待的同步失败或仅部分成功时，重新刷新所需模块。\n- 邮箱列表和正文遇到 HTTP 500 时更新会话并重试一次。文件夹统计暂不可用时，保留邮件列表，按已读取的邮件计算未读数。\n- 学校返回的课件大小为零时显示“未知大小”，补充下载地址时保留已有的有效大小。\n",
-  "pub_date": "2026-11-29T10:51:04Z",
+  "version": "0.23.2",
+  "notes": "# 知行 Campus 0.23.2\n\n- 首页和课表根据上次同步的教学周，按北京时间每周一推算当前周次，离线也能查看本周课程。\n- 作业详情正文为空时显示列表中的正文。复制时可选 Markdown、富文本、纯文本或 HTML，并记住上次选择。窄窗口下菜单随按钮展开，剪贴板不支持富文本时自动改用纯文本。\n- 智慧课程可显示学校通过大写 `MSG` 返回的错误原因。学校明确返回“没有数据”时，可正常显示空课程或空作业列表。\n- 已上传的作业附件可重新检查链接，并可清理本机的失效记录。桌面和命令行提交前都会校验附件，链接失效时提示具体文件，暂时无法验证时提示重试。\n",
+  "pub_date": "2026-12-07T06:16:33Z",
   "platforms": {
     "darwin-aarch64": {
-      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.1/zhixing-campus_0.23.1_aarch64-apple-darwin.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4NlpiektvSlBLWG9ydTdEZVU2MzErejdkZm9wMEFCRW12N3g4ZnN4SGgwcEpLcEphNGZJRlhwbUVURWN3K0dkcVFpakhCMXJtZE1jVVYzc2dBSkpiRklXa3dZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTUwMTMxCWZpbGU655+l6KGMIENhbXB1cy5hcHAudGFyLmd6CXZlcnNpb246MC4yMy4xCmRGUlcwTm9qcUZGZlN3K0VGRXI1SWlWMllkKzRJMk1VRmdJNVh1cTdLU3BDMVpScmc4bGJSaGpKN3VFdm9YMWMvdjFzOXh1UGR2dk9vaDNycUN6eUNnPT0K"
+      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.2/zhixing-campus_0.23.2_aarch64-apple-darwin.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4Nlpiek1QcWpmaXpWbTB5eVNYQ2hnVHRHaEtLU2VBaWxNNTg0VVpqTnBBUFJ0bHE5b21IWlBabTdWMkRoMmN6NExtZmNYZkdxV1lKYTRTTGZncW85K2RNU2cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI0OTE4CWZpbGU655+l6KGMIENhbXB1cy5hcHAudGFyLmd6CXZlcnNpb246MC4yMy4yCjlTZ2FWaG92OXRmWVpBVXJrZUsxLzNudlpqLzhMVExRb0owcDV6M01mcTlrZnpaSXlNQnpzTi9GTkx4NXFZbEd1WTdYOXhFOHZHVkVyTGl6NlM3NkNBPT0K"
     },
     "darwin-x86_64": {
-      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.1/zhixing-campus_0.23.1_x86_64-apple-darwin.app.tar.gz",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4NlpiekswbE5iUmNiTnF0VW4vM0lCWTl6Z1pwOWF1Ty8vV0QwWVFrVExDQ25kdTNjVEYrcVZsT09yOVMvdHF6U1lkV1J1TE42V1UxVGIwVk5HM2hNUS9YNGdjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTUwNTUyCWZpbGU655+l6KGMIENhbXB1cy5hcHAudGFyLmd6CXZlcnNpb246MC4yMy4xClpra25wd2dNUGY4b3VtTk90bGVFY1F6NmNCMmM4bkpmbjZ0cTYvNGJuSFptWGdka3JqVjFId3RwOWs1ZUdHUk9FOWo3NlEyZHg5ZGs5Z2N3SXc2YkNBPT0K"
+      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.2/zhixing-campus_0.23.2_x86_64-apple-darwin.app.tar.gz",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4NlpielB0T0EvMU9KUFFvWmRwdUNZRVlkVHJXakE2RE13cG0zM1ZSWmVEbmY2WG1TT1NWKzBtUUNKeEZnMjFaSzZMYWg5TDNmRnJoTS9iTGNIU25QSFEydXdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI1NTY5CWZpbGU655+l6KGMIENhbXB1cy5hcHAudGFyLmd6CXZlcnNpb246MC4yMy4yCnJGeTljR1RPOE9YS0JNRmJITEFrZFYwSlhWUGs3SGsyTnZSOUhBS0RHckhoQ0lCM0hMaHMxOHRCSk1JQkJGYUdpYWdhZkE1SGF0d1JYK0FOR1A5RkRBPT0K"
     },
     "windows-x86_64": {
-      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.1/zhixing-campus_0.23.1_x86_64-pc-windows-msvc-setup.exe",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4NlpiekZVVXRYT3U5ODN6b2tuU1JXUElJejB4LzZlWi9pU0Qza1JsRU8valEzWEFOK2plaEgyQUxqN0Jjd0p2aUFwL0VycHBJNFNZSlp5WHJld0p4VW1pU3dvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTUwMzY3CWZpbGU655+l6KGMIENhbXB1c18wLjIzLjFfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMjMuMQpwVmtjdjhLRklCbGV4RnVyZUY4M29aRXA1UzBVVDBuSHlBNFRMajRRZm9ZT0xwMnlQY3lSQUNXeWJrTXIrTE9EWmdML3FnQWxVdklqTTR0bXR0eVpEQT09Cg=="
+      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.2/zhixing-campus_0.23.2_x86_64-pc-windows-msvc-setup.exe",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4NlpielBkdWtGdndJZFlDeHNYcTR6R3FNc040YjBEK3F5M2lGMHVhV0VtNTkyWU5WTm9OdS9YQVk0cXpYSzBlOXFqVGpZNUh4dHVraGxPbS90S1Z5TE1DeVFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI1Mjg5CWZpbGU655+l6KGMIENhbXB1c18wLjIzLjJfeDY0LXNldHVwLmV4ZQl2ZXJzaW9uOjAuMjMuMgpjdHl3QmFEcjZnZjUzWktDb0RjNGp2V0JrcEoyeEErOUNYaFNlWTlaVk9JNkhwbkNVOWFGU0pYUWUzQjFOcnQxc1JkM3Bsc0kvRDBFWWRNbmdoeExBQT09Cg=="
     },
     "linux-x86_64": {
-      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.1/zhixing-campus_0.23.1_x86_64-unknown-linux-gnu.AppImage",
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4NlpiekhaQ282V3V5RGw2ckhsckRJSXJkRUMvVHFvSVZYbEJvcnNXNEhNVzFYVXFLUTRaYWpSNDFLMlJQNjlVYm1RYXl4ZlNkVjR3RHpsZno0WXkvVURnckFBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTUwMDA0CWZpbGU655+l6KGMIENhbXB1c18wLjIzLjFfYW1kNjQuQXBwSW1hZ2UJdmVyc2lvbjowLjIzLjEKQmlrRWo5ZTVTSlZVcStabVBESjZER29iY1BubzdSdG5ONUlKU1ZBTWY0OTc1OXBDR3pHNzExcWh5bjB0dE9ROHk2OVdmM2JFSUhpMldiVFlKRFpwQ0E9PQo="
+      "url": "https://github.com/hyskr/zhixing-campus/releases/download/v0.23.2/zhixing-campus_0.23.2_x86_64-unknown-linux-gnu.AppImage",
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSNTNiSmE4Nlpiek5HbkFDRG1hLy8vQlJ2RTFCS0hzQjA4QlFHb0ZwcEhnK1AySEFsK0p0eDgvTUI5V0FLYUxzS1RZTmE0RnRZcHorZlVoVE5jRWMwNHhaOWhoRUpNeFFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2NjI0ODM2CWZpbGU655+l6KGMIENhbXB1c18wLjIzLjJfYW1kNjQuQXBwSW1hZ2UJdmVyc2lvbjowLjIzLjIKZXNkTVdTSUIwcE0yR3Q3NUNjWU1rZ2tPVllaUVROZjBXRmQwUVVram5GRHlPTEJ6MkZkZ1Q1UThlYUNUNTRJNGhHSDl4K1JWOWM1dkhwV2Q3WUhQQUE9PQo="
     }
   }
 }
