@@ -1,9 +1,9 @@
 {
-  "version": "0.23.2",
-  "versionCode": 23002,
-  "notes": "# 知行 Campus Android 0.23.2\n\n- 首页和课表按北京时间每周一推算当前教学周，离线也能查看本周课程。\n- 作业详情正文为空时显示列表正文。底部复制菜单适配窄屏，可选 Markdown、富文本、纯文本或 HTML，并记住上次选择。剪贴板不支持富文本时自动复制纯文本。\n- 智慧课程可显示大写 `MSG` 字段中的错误提示，也能识别学校返回的空课程和空作业列表。\n- 勾选已上传的作业附件时重新检查链接，失效记录可从手机清理。提交前再次校验，链接失效时提示文件名，暂时无法验证时提示重试。\n",
-  "date": "2026-12-07T06:23:23.145Z",
-  "size": 32064849,
-  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.23.2",
-  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.23.2/zhixing-campus_0.23.2_android-arm64.apk"
+  "version": "0.24.0",
+  "versionCode": 24000,
+  "notes": "# 知行 Campus Android 0.24.0\n\n- 修复课程回放列表无法上下滑动的问题。点按列表中的下载按钮可保存单节教师视角，勾选多节后可选择教师、课件或学生视角批量下载。\n- 展开课程通知时才检查附件，点按附件即可下载到手机。\n- 教务系统 `aa` 偶发返回 404 或 503 时会自动重试，等待时间逐次延长。教师名单读取失败时，课表仍保留课程自带的教师信息。\n- 同一作业已提交的附件无法重复勾选，也不会自动选中，仍可用于其他作业。\n",
+  "date": "2026-12-17T15:22:49.216Z",
+  "size": 32095381,
+  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.24.0",
+  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.24.0/zhixing-campus_0.24.0_android-arm64.apk"
 }
