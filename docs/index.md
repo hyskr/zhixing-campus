@@ -43,3 +43,4 @@
 - [2026-12-17 上游维护跟进（教务重试、通知附件与同作业附件防重，课程助手 752f4989 / KMP 8ae32248）](research/upstream-20261217.md)
 - [0.23.1 校园连接与登录前更新](releases/0.23.1.md) · [Android 0.23.1](releases/android-0.23.1.md) · [界面 0.23.1](releases/frontend/0.23.1.md)
 - [0.23.2 教学周推算、作业复制与附件校验](releases/0.23.2.md) · [Android 0.23.2](releases/android-0.23.2.md) · [界面 0.23.2](releases/frontend/0.23.2.md)
+- [0.24.0 回放批量下载、通知附件与教务重试](releases/0.24.0.md) · [Android 0.24.0](releases/android-0.24.0.md) · [界面 0.24.0](releases/frontend/0.24.0.md)
