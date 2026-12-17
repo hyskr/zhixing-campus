@@ -345,17 +345,26 @@ pub(super) async fn download_response(
     } else {
         "http://123.121.147.7:88/ve/".into()
     };
+    let notice = url.starts_with(files::NOTICE_DOWNLOAD)
+        && Url::parse(url).is_ok_and(|url| {
+            url.query_pairs()
+                .any(|(k, v)| k == "p" && v == "courseNotice")
+        });
+    let client = if notice {
+        &session.notice_client
+    } else {
+        &session.client
+    };
     let mut last_error: Option<String> = None;
     for attempt in 0..3u32 {
-        let response = session
-            .client
+        let response = client
             .get(url)
             .header("Referer", &referer)
             .timeout(Duration::from_secs(3600))
             .send()
             .await
             .map_err(network_error)?;
-        if is_login_url(response.url()) {
+        if is_login_url(response.url()) || (notice && files::notice_login(&response)) {
             return Err(AUTH_EXPIRED.into());
         }
         let status = response.status().as_u16();
@@ -367,7 +376,11 @@ pub(super) async fn download_response(
             }
             return Err(last_error.unwrap_or_default());
         }
-        return response.error_for_status().map_err(network_error);
+        let response = response.error_for_status().map_err(network_error)?;
+        if notice && !files::is_notice_file(&response) {
+            return Err("通知附件已失效，请刷新课程通知".into());
+        }
+        return Ok(response);
     }
     Err(last_error.unwrap_or_else(|| "下载失败".into()))
 }
@@ -751,21 +764,26 @@ fn discard_partial(folder: &Path, id: &str) {
     let _ = fs::remove_file(partial.with_extension("validator"));
 }
 
+const STREAM_ONLY: &str = "此视角仅提供在线流，暂不支持直接下载";
+
 async fn replay_download(
-    session: &Session,
-    app: &tauri::AppHandle,
-    username: &str,
+    client: &Client,
+    state: &DownloadState,
     folder: &Path,
     item: &DownloadItem,
     url: &str,
+    mut progress: impl FnMut(u64, u64, Option<f64>),
 ) -> Result<PathBuf, String> {
     use std::io::Write;
+    let is_hls = |url: &Url| url.path().to_ascii_lowercase().ends_with(".m3u8");
+    if Url::parse(url).as_ref().is_ok_and(is_hls) {
+        return Err(STREAM_ONLY.into());
+    }
     let partial = replay_partial(folder, &item.id);
     let validator_path = partial.with_extension("validator");
     let offset = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
     let request = || {
-        session
-            .client
+        client
             .get(url)
             .header("Referer", "http://123.121.147.7:88/ve/")
             .header("Accept-Encoding", "identity")
@@ -783,13 +801,16 @@ async fn replay_download(
         response = request().send().await.map_err(network_error)?;
     }
     let mut response = response.error_for_status().map_err(network_error)?;
-    if is_login_url(response.url())
-        || response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.contains("text/html"))
-    {
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if is_hls(response.url()) || content_type.contains("mpegurl") {
+        return Err(STREAM_ONLY.into());
+    }
+    if is_login_url(response.url()) || content_type.contains("text/html") {
         return Err("回放地址已失效，请刷新登录后继续下载".into());
     }
     let append = response.status().as_u16() == 206;
@@ -839,16 +860,7 @@ async fn replay_download(
         }
     }
     let mut loaded = if append { offset } else { 0 };
-    emit(
-        app,
-        username,
-        item,
-        "downloading",
-        loaded,
-        total,
-        None,
-        None,
-    );
+    progress(loaded, total, None);
     let mut last = std::time::Instant::now();
     let mut previous = loaded;
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
@@ -856,10 +868,7 @@ async fn replay_download(
         loaded += chunk.len() as u64;
         if last.elapsed() >= Duration::from_millis(250) {
             let speed = (loaded - previous) as f64 / last.elapsed().as_secs_f64();
-            publish(
-                app,
-                json!({"id":item.id,"accountId":username,"name":item.name,"state":"downloading","loaded":loaded,"total":total,"speed":speed,"eta":if speed>0.0 && total>=loaded {Some((total-loaded) as f64/speed)}else{None}}),
-            );
+            progress(loaded, total, Some(speed));
             previous = loaded;
             last = std::time::Instant::now();
         }
@@ -868,10 +877,16 @@ async fn replay_download(
         return Err("回放未下载完整，请继续下载".into());
     }
     drop(file);
-    let state = app.state::<DownloadState>();
+    let target_folder = item
+        .relative_path
+        .iter()
+        .fold(folder.to_path_buf(), |path, part| {
+            path.join(safe_name(part))
+        });
+    fs::create_dir_all(&target_folder).map_err(|e| e.to_string())?;
     let reserved = state.reserved.lock().map_err(|e| e.to_string())?;
     let name = safe_name(&item.name);
-    let mut target = folder.join(&name);
+    let mut target = target_folder.join(&name);
     let stem = Path::new(&name)
         .file_stem()
         .unwrap_or_default()
@@ -882,7 +897,7 @@ async fn replay_download(
         .unwrap_or_default();
     let mut number = 2;
     while reserved.contains(&target) || target.exists() {
-        target = folder.join(format!("{stem} ({number}){extension}"));
+        target = target_folder.join(format!("{stem} ({number}){extension}"));
         number += 1;
     }
     fs::rename(&partial, &target).map_err(|e| e.to_string())?;
@@ -900,7 +915,27 @@ async fn download_one(
     let _permit = slots.acquire().await.map_err(|e| e.to_string())?;
     let resolved = resolve_download(session, item).await?;
     if item.kind == "replay" {
-        let path = replay_download(session, app, username, folder, item, &resolved.url).await?;
+        let state = app.state::<DownloadState>();
+        let path = replay_download(
+            &session.client,
+            &state,
+            folder,
+            item,
+            &resolved.url,
+            |loaded, total, speed| {
+                let eta = speed
+                    .filter(|v| *v > 0.0 && total >= loaded)
+                    .map(|v| (total - loaded) as f64 / v);
+                publish(
+                    app,
+                    json!({
+                        "id":item.id, "accountId":username, "name":item.name, "state":"downloading",
+                        "loaded":loaded, "total":total, "speed":speed.unwrap_or_default(), "eta":eta
+                    }),
+                );
+            },
+        )
+        .await?;
         return Ok((path, item.clone()));
     }
     let mut display = item.clone();
@@ -1076,6 +1111,15 @@ mod tests {
         assert_eq!(safe_name("课程/第一章:概述.pdf"), "课程_第一章_概述.pdf");
     }
     fn fixture_server(body: &'static [u8], declared: usize) -> String {
+        serve_file(body, declared, "200 OK", "Content-Type: application/pdf")
+    }
+
+    fn serve_file(
+        body: &'static [u8],
+        declared: usize,
+        status: &'static str,
+        headers: &'static str,
+    ) -> String {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1083,11 +1127,85 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0; 2048];
             let _ = stream.read(&mut buffer);
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n").unwrap();
-            stream.write_all(body).unwrap();
+            write!(stream,"HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: {declared}\r\nConnection: close\r\n\r\n").unwrap();
+            let _ = stream.write_all(body);
         });
         format!("http://{address}/lecture.pdf")
     }
+    fn replay_item() -> DownloadItem {
+        serde_json::from_value(json!({
+            "id":"test", "name":"课节.mp4", "kind":"replay", "relativePath":["课/程","课程回放"]
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn replay_resumes_in_root_and_renames_in_course_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let item = replay_item();
+        let state = DownloadState::default();
+        let partial = replay_partial(root, &item.id);
+        fs::write(&partial, b"abc").unwrap();
+        fs::write(partial.with_extension("validator"), "tag").unwrap();
+        let target = root.join("课_程/课程回放");
+        state
+            .reserved
+            .lock()
+            .unwrap()
+            .insert(target.join("课节.mp4"));
+        let url = serve_file(
+            b"def",
+            3,
+            "206 Partial Content",
+            "Content-Range: bytes 3-5/6",
+        );
+        let path = replay_download(&Client::new(), &state, root, &item, &url, |_, _, _| {})
+            .await
+            .unwrap();
+        assert_eq!(path, target.join("课节 (2).mp4"));
+        assert_eq!(fs::read(&path).unwrap(), b"abcdef");
+        assert!(!partial.exists() && !partial.with_extension("validator").exists());
+        let next = replay_download(
+            &Client::new(),
+            &state,
+            root,
+            &item,
+            &fixture_server(b"new", 3),
+            |_, _, _| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(next, target.join("课节 (3).mp4"));
+        assert_eq!(fs::read(path).unwrap(), b"abcdef");
+    }
+
+    #[tokio::test]
+    async fn replay_rejects_hls_paths_and_response_types_before_writing() {
+        let folder = tempfile::tempdir().unwrap();
+        for url in [
+            "http://127.0.0.1:1/list.M3U8?token=test".to_owned(),
+            serve_file(
+                b"#EXTM3U",
+                7,
+                "200 OK",
+                "Content-Type: application/x-MPEGURL",
+            ),
+        ] {
+            let result = replay_download(
+                &Client::new(),
+                &DownloadState::default(),
+                folder.path(),
+                &replay_item(),
+                &url,
+                |_, _, _| {},
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), STREAM_ONLY);
+            assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 0);
+        }
+    }
+
     #[tokio::test]
     async fn streamed_download_writes_complete_file_and_reports_bytes() {
         let response = Client::new()

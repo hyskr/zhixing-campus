@@ -4,6 +4,8 @@ import {
   availableUploads,
   canReuseUpload,
   checkUploadUrls,
+  isSubmittedForHomework,
+  markUploadsSubmitted,
   type UploadUrlStatus,
 } from "./learning";
 import type { Account, UploadedFile } from "./types";
@@ -115,4 +117,38 @@ it("清理记录和附件勾选只移除明确失效的文件", () => {
       [unknown.url]: "unknown",
     }),
   ).toEqual([ok, unknown, unchecked]);
+});
+
+it("提交记录按账号与 visitName 标记，去重且允许用于其他作业", () => {
+  const id = "submit";
+  const key = `zhixing.uploads.${id}`;
+  const file = record("file");
+  const alias = { ...file, id: "alias" };
+  const data = new Map([[key, JSON.stringify([file, alias, record("other")])]]);
+  const events = new EventTarget();
+  const listener = vi.fn();
+  events.addEventListener(`uploads:${id}`, listener);
+  vi.stubGlobal("window", events);
+  vi.stubGlobal("localStorage", {
+    getItem: (name: string) => data.get(name),
+    setItem: (name: string, value: string) => data.set(name, value),
+  });
+  try {
+    expect(isSubmittedForHomework(file, "h1")).toBe(false);
+    markUploadsSubmitted(id, [file.visitName, file.visitName], "h1");
+    markUploadsSubmitted(id, [file.visitName], "h1");
+    const [first, second, other] = JSON.parse(data.get(key)!);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(first.submittedHomeworkIds).toEqual(["h1"]);
+    expect(isSubmittedForHomework(second, "h1")).toBe(true);
+    expect(isSubmittedForHomework(first, "h2")).toBe(false);
+    expect(isSubmittedForHomework(first)).toBe(false);
+    expect(isSubmittedForHomework(other, "h1")).toBe(false);
+    markUploadsSubmitted(id, [file.visitName], "h2");
+    markUploadsSubmitted("other-account", [file.visitName], "h3");
+    expect(JSON.parse(data.get(key)!)[0].submittedHomeworkIds).toEqual(["h1", "h2"]);
+    expect(data.size).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

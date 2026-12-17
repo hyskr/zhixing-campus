@@ -234,14 +234,49 @@ export async function canReuseUpload(account: Account, file: UploadedFile) {
 
 const cache = new Map<string, UploadedFile[]>();
 const storageKey = (id: string) => `zhixing.uploads.${id}`;
-function readUploads(id: string): UploadedFile[] {
-  if (cache.has(id)) return cache.get(id)!;
+function savedUploads(id: string): UploadedFile[] {
   try {
     return JSON.parse(localStorage.getItem(storageKey(id)) || "[]");
   } catch {
     return [];
   }
 }
+function readUploads(id: string): UploadedFile[] {
+  return cache.get(id) ?? savedUploads(id);
+}
+
+export function isSubmittedForHomework(file: UploadedFile, homeworkId?: string) {
+  return !!homeworkId && !!file.submittedHomeworkIds?.includes(homeworkId);
+}
+
+// https://github.com/s1y4x1/BJTU-course-assistant/commit/96baf978
+export function markUploadsSubmitted(
+  accountId: string,
+  visitNames: string[],
+  homeworkId: string,
+) {
+  const names = new Set(visitNames.filter(Boolean));
+  if (!homeworkId || !names.size) return;
+  const mark = (file: UploadedFile) =>
+    names.has(file.visitName) && !isSubmittedForHomework(file, homeworkId)
+      ? { ...file, submittedHomeworkIds: [...(file.submittedHomeworkIds ?? []), homeworkId] }
+      : file;
+  // 关闭保存记录时，只更新已经落盘的文件。
+  const saved = savedUploads(accountId);
+  const current = cache.get(accountId) ?? saved;
+  const next = current.map(mark);
+  if (next.every((file, i) => file === current[i])) return;
+  cache.set(accountId, next);
+  try {
+    const updated = saved.map(mark);
+    if (updated.some((file, i) => file !== saved[i]))
+      localStorage.setItem(storageKey(accountId), JSON.stringify(updated));
+  } catch {
+    // 本地存储不可写时，仍保留本次会话的提交记录。
+  }
+  window.dispatchEvent(new Event(`uploads:${accountId}`));
+}
+
 export function useUploads(accountId: string) {
   const [files, setFiles] = useState<UploadedFile[]>(() =>
     readUploads(accountId),
@@ -261,9 +296,7 @@ export function useUploads(accountId: string) {
     if (persist)
       localStorage.setItem(storageKey(accountId), JSON.stringify(next));
     else {
-      const saved: UploadedFile[] = JSON.parse(
-        localStorage.getItem(storageKey(accountId)) || "[]",
-      );
+      const saved = savedUploads(accountId);
       localStorage.setItem(
         storageKey(accountId),
         JSON.stringify(

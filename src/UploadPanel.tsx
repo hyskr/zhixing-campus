@@ -35,6 +35,7 @@ import {
   availableUploads,
   canReuseUpload,
   checkUploadUrls,
+  isSubmittedForHomework,
   copyLinks,
   downloadFiles,
   uploadFile,
@@ -116,6 +117,7 @@ function AccountUploads({
         const known = preferences.reuseUploads
           ? records.find(
               (v) =>
+                !isSubmittedForHomework(v, noteId) &&
                 v.name === file.name &&
                 v.size === file.size &&
                 v.lastModified === file.lastModified,
@@ -188,7 +190,8 @@ function AccountUploads({
       ]);
   }
   function toggle(file: UploadedFile, checked: boolean) {
-    if (!onSelection || statuses[file.url] === "expired") return;
+    if (!onSelection || statuses[file.url] === "expired" || isSubmittedForHomework(file, noteId))
+      return;
     onSelection((current) =>
       checked ? [...current, file] : current.filter((f) => f.id !== file.id),
     );
@@ -295,7 +298,7 @@ function AccountUploads({
                 <Checkbox
                   aria-label={`选择附件 ${file.name}`}
                   checked={!!selection?.some((f) => f.id === file.id)}
-                  disabled={statuses[file.url] === "expired"}
+                  disabled={statuses[file.url] === "expired" || isSubmittedForHomework(file, noteId)}
                   onCheckedChange={(checked) => toggle(file, checked)}
                 />
               </span>
@@ -309,7 +312,9 @@ function AccountUploads({
                 )}
               </div>
               <small>
-                {formatBytes(file.size)} · {fullDate(file.uploadedAt)}
+                {isSubmittedForHomework(file, noteId)
+                  ? "已用于本作业，请重新上传"
+                  : `${formatBytes(file.size)} · ${fullDate(file.uploadedAt)}`}
               </small>
             </div>
             <Button

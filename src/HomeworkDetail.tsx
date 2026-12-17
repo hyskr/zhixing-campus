@@ -29,6 +29,7 @@ import {
   downloadFiles,
   homeworkIds,
   loadHomeworkDetail,
+  markUploadsSubmitted,
   submitHomework,
 } from "./learning";
 import { useFilePreview } from "./FilePreview";
@@ -69,6 +70,7 @@ export default function HomeworkDetail({
     [files, setFiles] = useState<UploadedFile[]>([]),
     [confirm, setConfirm] = useState(false),
     [submitting, setSubmitting] = useState(false);
+  const homeworkId = item.sourceId || item.id;
   const [version, setVersion] = useState(0);
   const [copyFormat, setCopyFormat] = useState<HomeworkCopyFormat>(() =>
     getPreferredCopyFormat(),
@@ -198,6 +200,7 @@ export default function HomeworkDetail({
     setError("");
     try {
       await submitHomework(account, item, content, files);
+      markUploadsSubmitted(account.id, files.map((file) => file.visitName), homeworkId);
       setMessage("作业提交成功");
       setContent("");
       setFiles([]);
@@ -443,7 +446,7 @@ export default function HomeworkDetail({
                       </label>
                       <UploadPanel
                         account={account}
-                        noteId={homeworkIds(item).sourceId}
+                        noteId={homeworkId}
                         selection={files}
                         onSelection={setFiles}
                       />

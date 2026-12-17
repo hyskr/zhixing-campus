@@ -5,6 +5,11 @@ import {
   CollapsibleContent,
   CollapsibleIndicator,
 } from "@/components/motion/collapsible";
+import {
+  buildReplayDownloadItems,
+  REPLAY_VIEWS,
+  type ReplayView,
+} from "./replayDownloads";
 import ReplayViewer from "./ReplayViewer";
 import { useErrorState } from "./ui";
 import { resourceDirectory } from "./resourcePaths";
@@ -280,7 +285,7 @@ export default function LearningResources({
             onCalendar={calendar}
             renderReplay={(courseRoot) => (
               <CourseReplayView
-                key={courseRoot.id}
+                key={`${account.id}:${courseRoot.id}`}
                 account={account}
                 root={courseRoot}
                 cache={data.replays ?? {}}
@@ -451,11 +456,26 @@ function CourseReplayView({
     links: ReplayLink[];
   } | null>(null);
   const [fetching, setFetching] = useState("");
-  const playableCount = rootList.filter((item) => Boolean(item.videoId)).length;
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(new Set<string>());
+  const [batchView, setBatchView] = useState<ReplayView>("teacher");
+  const [downloading, setDownloading] = useState(false);
+  const playableRows = rootList.filter((item) => item.videoId);
+  const playableCount = playableRows.length;
+  const selected = playableRows.filter((row) => selectedIds.has(row.id));
+
+  useEffect(() => {
+    const available = new Set(rootList.filter((row) => row.videoId).map((row) => row.id));
+    if (!available.size) setSelecting(false);
+    setSelectedIds((ids) => {
+      const kept = new Set([...ids].filter((id) => available.has(id)));
+      return kept.size === ids.size ? ids : kept;
+    });
+  }, [rootList]);
+
   useEffect(() => {
     let current = true;
     setError("");
-    setRootList(cache[root.id] ?? []);
     setLoading(true);
     const task = account.demo
       ? Promise.resolve(demoReplays(root))
@@ -477,6 +497,36 @@ function CourseReplayView({
       current = false;
     };
   }, [account.id, root.id, refresh]);
+  function toggle(id: string) {
+    setSelectedIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function finishSelection() {
+    setSelectedIds(new Set());
+    setSelecting(false);
+  }
+
+  async function download(rows: Replay[], view: ReplayView) {
+    if (account.demo || !isTauri()) {
+      setError("请连接校园账号，在客户端中下载课程回放。");
+      return;
+    }
+    setDownloading(true);
+    try {
+      const items = buildReplayDownloadItems(rows, { courseName: root.name, view });
+      if (await queueDownloads(account.id, items)) finishSelection();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   async function play(replay: Replay) {
     if (account.demo) {
       setError("回放列表为演示数据，连接校园账号后可播放真实回放。");
@@ -515,6 +565,16 @@ function CourseReplayView({
           </div>
         </div>
         <div className="resource-detail-actions">
+          {playableCount > 0 && (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={downloading || !!fetching}
+              onClick={() => selecting ? finishSelection() : setSelecting(true)}
+            >
+              {selecting ? "完成选择" : "选择回放"}
+            </Button>
+          )}
           <Button
             className="replay-refresh-button"
             variant="secondary"
@@ -530,6 +590,46 @@ function CourseReplayView({
         </div>
       </div>
 
+      {selecting && (
+        <div className="replay-selection-bar">
+          <Checkbox
+            label="全选"
+            checked={playableCount > 0 && selected.length === playableCount}
+            indeterminate={selected.length > 0 && selected.length < playableCount}
+            disabled={downloading}
+            onCheckedChange={(checked) =>
+              setSelectedIds(new Set(checked ? playableRows.map((row) => row.id) : []))
+            }
+          />
+          <span aria-live="polite">
+            {selected.length ? `已选 ${selected.length} 节` : "勾选要下载的回放"}
+            {rootList.length > playableCount && ` · ${rootList.length - playableCount} 节未发布`}
+          </span>
+          <div className="replay-selection-actions">
+            <Select
+              value={batchView}
+              disabled={downloading}
+              onValueChange={(value) => setBatchView(value as ReplayView)}
+            >
+              <SelectTrigger aria-label="选择下载视角">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {REPLAY_VIEWS.map(({ value, label }) => (
+                  <SelectItem key={value} value={value}>{label}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              size="sm"
+              disabled={!selected.length || downloading}
+              onClick={() => void download(selected, batchView)}
+            >
+              <Download size={14} /> 下载 {selected.length} 节
+            </Button>
+          </div>
+        </div>
+      )}
       {loading && !rootList.length && (
         <div className="replay-loading">
           <Loader variant="spinner" size={23} label="正在加载" />
@@ -556,47 +656,75 @@ function CourseReplayView({
               ]
                 .filter(Boolean)
                 .join(" · ") || "课程回放";
+            const title = replayDisplayTitle(replay);
+            const label = `${title} ${meta}`;
+            const checked = selectedIds.has(replay.id);
             return (
-              <Button
-                className={`replay-session-row${playable ? "" : " is-unpublished"}`}
-                variant="ghost"
+              <div
                 key={replay.id}
-                disabled={!playable || !!fetching}
-                onClick={() => void play(replay)}
-                aria-label={
-                  playable
-                    ? `播放 ${replayDisplayTitle(replay)} ${replayTimeRange(replay)}`
-                    : `${replayDisplayTitle(replay)} 未发布`
-                }
+                className={`replay-session-row${playable ? "" : " is-unpublished"}${selecting && checked ? " is-selected" : ""}`}
               >
-                <span
-                  className={`replay-session-icon${playable ? " is-playable" : ""}`}
-                  aria-hidden="true"
+                {selecting && (
+                  <Checkbox
+                    aria-label={`选择 ${label}`}
+                    checked={checked}
+                    disabled={!playable || downloading}
+                    onCheckedChange={() => toggle(replay.id)}
+                  />
+                )}
+                <button
+                  type="button"
+                  className="replay-session-main"
+                  disabled={!playable || !!fetching || downloading}
+                  onClick={() => selecting ? toggle(replay.id) : void play(replay)}
+                  aria-pressed={selecting && playable ? checked : undefined}
+                  aria-label={playable ? `${selecting ? "选择" : "播放"} ${label}` : `${title} 未发布`}
                 >
-                  {playable ? <Play size={15} /> : <Video size={15} />}
-                </span>
-                <span className="replay-session-copy">
-                  <strong className="replay-session-title">
-                    {replayDisplayTitle(replay)}
-                  </strong>
-                  <span className="replay-session-meta">{meta}</span>
-                </span>
-                <span className="replay-session-action">
-                  {fetching === replay.id ? (
-                    <span className="replay-status-pill is-loading">
-                      <Loader variant="spinner" size={14} label="正在加载" />
-                      加载中
+                  {!selecting && (
+                    <span
+                      className={`replay-session-icon${playable ? " is-playable" : ""}`}
+                      aria-hidden="true"
+                    >
+                      {playable ? <Play size={15} /> : <Video size={15} />}
                     </span>
-                  ) : playable ? (
-                    <span className="replay-play-pill">
-                      <Play size={13} />
-                      播放
-                    </span>
-                  ) : (
-                    <span className="replay-status-pill is-pending">未发布</span>
                   )}
-                </span>
-              </Button>
+                  <span className="replay-session-copy">
+                    <strong className="replay-session-title">{title}</strong>
+                    <span className="replay-session-meta">{meta}</span>
+                  </span>
+                </button>
+                {!playable ? (
+                  <span className="replay-status-pill is-pending">未发布</span>
+                ) : !selecting && (
+                  <div className="replay-session-action">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      title="下载教师视角"
+                      aria-label={`下载 ${label} 教师视角`}
+                      disabled={downloading}
+                      onClick={() => void download([replay], "teacher")}
+                    >
+                      <Download size={16} />
+                    </Button>
+                    {fetching === replay.id ? (
+                      <span className="replay-status-pill is-loading">
+                        <Loader variant="spinner" size={14} label="正在加载" />
+                        加载中
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="replay-play-pill"
+                        disabled={!!fetching || downloading}
+                        onClick={() => void play(replay)}
+                      >
+                        <Play size={13} /> 播放
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
@@ -658,20 +786,18 @@ function ReplayPlayer({
     }
   }
   async function download() {
-    if (!link) return;
+    if (!link || link.streamOnly) return;
+    if (account.demo || !isTauri()) {
+      setError("请连接校园账号，在客户端中下载课程回放。");
+      return;
+    }
     setPicking(true);
     try {
-      await queueDownloads(account.id, [
-        {
-          id: crypto.randomUUID(),
-          name: `${replay.name}-${link.label}.mp4`,
-          courseId: replay.courseId,
-          rpId: replay.videoId,
-          kind: "replay",
-          view,
-          teacherId: replay.teacherId,
-        },
-      ]);
+      await queueDownloads(account.id, buildReplayDownloadItems([replay], {
+        courseName: "",
+        view,
+        label: link.label,
+      }));
     } catch (reason) {
       setError(String(reason));
     } finally {

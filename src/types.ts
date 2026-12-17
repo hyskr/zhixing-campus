@@ -235,6 +235,7 @@ export interface UploadedFile extends Attachment {
   uploadedAt: string;
   lastModified?: number;
   noteId?: string;
+  submittedHomeworkIds?: string[];
 }
 export interface HomeworkDetailData {
   content: string;

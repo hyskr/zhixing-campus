@@ -670,6 +670,10 @@ body,
 @media (min-width: 761px) and (min-height: 501px), (min-width: 961px) {
   .resource-explorer-body {
     grid-template-columns: minmax(230px, 31%) minmax(0, 1fr) !important;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .resource-explorer-tree {
+    min-height: 0;
   }
 }
 .resource-explorer-tree {
@@ -692,8 +696,11 @@ body,
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .resource-detail-header {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -750,6 +757,7 @@ body,
   margin-bottom: 12px;
 }
 .resource-children-list {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
@@ -927,7 +935,32 @@ body,
   border-radius: 0 !important;
   background: transparent;
 }
+.replay-selection-bar,
+.replay-selection-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.replay-selection-bar {
+  flex-shrink: 0;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--campus-radius-sm);
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.replay-selection-actions {
+  margin-left: auto;
+}
+.replay-selection-actions [data-slot="select-trigger"] {
+  min-width: 116px;
+  padding-block: 6px;
+}
 .replay-list.is-embedded {
+  flex-shrink: 0;
   border: 1px solid var(--border) !important;
   border-radius: var(--campus-radius-sm) !important;
   overflow: hidden;
@@ -938,6 +971,7 @@ body,
   min-height: 62px !important;
 }
 .replay-session-row {
+  flex-shrink: 0;
   display: flex !important;
   align-items: center !important;
   justify-content: flex-start !important;
@@ -957,8 +991,27 @@ body,
 .replay-session-row + .replay-session-row {
   border-top: 1px solid var(--border) !important;
 }
-.replay-session-row:not(:disabled):hover {
+.replay-session-row:not(.is-unpublished, .is-selected):hover {
   background: color-mix(in srgb, var(--muted) 48%, var(--card)) !important;
+}
+.replay-session-row.is-selected {
+  background: color-mix(in srgb, var(--accent) 55%, var(--card)) !important;
+}
+.replay-session-main {
+  display: flex;
+  align-items: center;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 14px;
+  text-align: left;
+  color: inherit;
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+.replay-session-main:not(:disabled),
+.replay-play-pill:not(:disabled) {
+  cursor: pointer;
 }
 .replay-session-row.is-unpublished {
   opacity: 1 !important;
@@ -979,7 +1032,7 @@ body,
   background: var(--accent);
   color: var(--primary);
 }
-.replay-session-row:not(:disabled):hover .replay-session-icon.is-playable {
+.replay-session-row:not(.is-unpublished):hover .replay-session-icon.is-playable {
   background: var(--primary);
   color: var(--primary-foreground);
 }
@@ -1015,11 +1068,16 @@ body,
   overflow-wrap: anywhere;
 }
 .replay-session-action {
+  gap: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
   margin-left: auto;
+}
+.replay-session-action > button {
+  min-width: 40px;
+  min-height: 40px;
 }
 .replay-play-pill {
   display: inline-flex;
@@ -1039,7 +1097,7 @@ body,
     border-color 0.14s ease,
     color 0.14s ease;
 }
-.replay-session-row:not(:disabled):hover .replay-play-pill {
+.replay-session-row:not(.is-unpublished):hover .replay-play-pill {
   background: var(--accent);
   border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
   color: var(--primary);
@@ -4773,7 +4831,7 @@ body,
     gap: 8px;
   }
   .resource-detail-actions > button {
-    min-height: 38px;
+    min-height: 40px;
     flex: 1 1 auto;
   }
   .file-tree-selectable-row,
@@ -4796,8 +4854,32 @@ body,
     text-overflow: clip !important;
     overflow-wrap: anywhere;
   }
-  .replay-session-row > button {
-    min-height: 36px;
+  .replay-selection-actions {
+    width: 100%;
+    gap: 8px;
+  }
+  .replay-selection-actions > * {
+    flex: 1 1 auto;
+  }
+  .replay-list.is-embedded .replay-session-row {
+    padding: 10px 12px !important;
+  }
+  .replay-session-main {
+    flex-basis: 124px;
+    gap: 8px;
+  }
+  .replay-selection-bar > label,
+  .replay-session-row > label {
+    justify-content: center;
+    min-width: 40px;
+    min-height: 40px;
+  }
+  .replay-session-main,
+  .replay-selection-actions [role="option"],
+  .replay-selection-actions > button,
+  .replay-selection-actions [data-slot="select-trigger"] {
+    min-width: 40px;
+    min-height: 40px;
   }
 
   /* 9. Accounts mobile card spacing */

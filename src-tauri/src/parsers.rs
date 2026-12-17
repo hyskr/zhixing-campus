@@ -476,9 +476,31 @@ pub fn current_term(rows: &[Value]) -> String {
 }
 pub fn replay_list(root: &Value, course_id: &str) -> Result<Vec<Value>, String> {
     let items = list(root, "courseSchedList")?;
-    Ok(items.iter().enumerate().map(|(i,item)|{
-        let mut video=string(&item["videoId"]); if video.is_empty() || video=="null" {video=string(&item["params"]["videoId"]);}let title=string(&item["courseBetween"]);
-        json!({"id":format!("replay-{course_id}-{}",if video.is_empty(){i.to_string()}else{video.clone()}),"lessonId":string(&item["id"]),"videoId":video,"courseId":course_id,"name":if title.is_empty(){format!("第 {} 次课程",i+1)}else{title},"startTime":string(&item["classBeginTime"]),"endTime":string(&item["classEndTime"]),"room":string(&item["classRoom"]),"teacher":string(&item["teacherName"]),"teacherId":string(&item["teacherId"]),"content":multiline(&string(&item["content"]))})
+    let mut ids = HashSet::new();
+    Ok(items.iter().enumerate().map(|(i, item)| {
+        let video = [&item["videoId"], &item["params"]["videoId"]]
+            .into_iter()
+            .map(string)
+            .find(|value| !value.trim().is_empty() && value != "null")
+            .unwrap_or_default();
+        let lesson = string(&item["id"]);
+        let mut id = match (video.is_empty(), lesson.is_empty()) {
+            (false, false) => format!("replay-{course_id}-{video}-{lesson}"),
+            (false, true) => format!("replay-{course_id}-{video}-{i}"),
+            (true, false) => format!("replay-{course_id}-lesson-{lesson}"),
+            (true, true) => format!("replay-{course_id}-{i}"),
+        };
+        while !ids.insert(id.clone()) {
+            id.push_str(&format!("-{i}"));
+        }
+        let title = string(&item["courseBetween"]);
+        json!({
+            "id": id, "lessonId": lesson, "videoId": video, "courseId": course_id,
+            "name": if title.is_empty() { format!("第 {} 次课程", i + 1) } else { title },
+            "startTime": string(&item["classBeginTime"]), "endTime": string(&item["classEndTime"]),
+            "room": string(&item["classRoom"]), "teacher": string(&item["teacherName"]),
+            "teacherId": string(&item["teacherId"]), "content": multiline(&string(&item["content"]))
+        })
     }).collect())
 }
 pub fn replay_links(root: &Value) -> Result<Vec<Value>, String> {
@@ -728,6 +750,31 @@ mod tests {
         assert_eq!(links[0]["view"], "teacher");
         assert_eq!(links[0]["url"], "https://example.edu/video.mp4?a=1&b=2");
         assert_eq!(links[1]["view"], "courseware");
+    }
+    #[test]
+    fn replay_ids_distinguish_shared_videos_and_missing_lessons() {
+        let list = replay_list(
+            &json!({"STATUS":"0","courseSchedList":[
+                {"id": 12, "videoId": "v", "teacherName": "王"},
+                {"id": 13, "params": {"videoId": "v"}, "teacherName": "陆"},
+                {"id": 13, "videoId": "v"}, {"videoId": "v"},
+                {"id": 14, "params": {"videoId": "null"}}, {}
+            ]}),
+            "17",
+        )
+        .unwrap();
+        assert_eq!(list[0]["id"], "replay-17-v-12");
+        assert_eq!(list[1]["id"], "replay-17-v-13");
+        assert_eq!(list[3]["id"], "replay-17-v-3");
+        assert_eq!(list[4]["id"], "replay-17-lesson-14");
+        assert_eq!(list[5]["id"], "replay-17-5");
+        assert_eq!(
+            list.iter()
+                .map(|r| string(&r["id"]))
+                .collect::<HashSet<_>>()
+                .len(),
+            6
+        );
     }
     #[test]
     fn replay_schedule_preserves_unpublished_sessions() {

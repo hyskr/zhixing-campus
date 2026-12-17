@@ -55,6 +55,7 @@ struct Session {
     preferences: Arc<Mutex<settings::Preferences>>,
     credentials: Arc<credentials::Store>,
     client: Client,
+    notice_client: Client,
     cookies: Arc<CookieStoreMutex>,
     smart: Arc<Mutex<Option<SmartSession>>>,
     academic_gate: Arc<tokio::sync::RwLock<()>>,
@@ -111,6 +112,13 @@ fn new_session(
         .default_headers(headers)
         .build()
         .map_err(|_| "无法初始化校园连接".to_string())?;
+    let notice_client = tls::campus_client_builder()
+        .cookie_provider(cookies.clone())
+        .user_agent(USER_AGENT)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(35))
+        .build()
+        .map_err(network_error)?;
     let quick = None;
     Ok(Session {
         credentials,
@@ -118,6 +126,7 @@ fn new_session(
         username: username.into(),
         quick: Arc::new(Mutex::new(quick)),
         client,
+        notice_client,
         cookies,
         smart: Arc::new(Mutex::new(None)),
         academic_gate: Arc::new(tokio::sync::RwLock::new(())),
@@ -204,16 +213,55 @@ async fn get_uncoordinated(
     url: &str,
     referer: Option<&str>,
 ) -> Result<reqwest::Response, String> {
-    let mut request = session.client.get(url);
-    if let Some(referer) = referer {
-        request = request.header("Referer", referer);
+    get_with_backoff(
+        &session.client,
+        url,
+        referer,
+        &[1000, 2000, 4000],
+        &[500, 1000, 2000, 4000],
+    )
+    .await
+}
+
+// https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/a139d42f
+async fn get_with_backoff(
+    client: &Client,
+    url: &str,
+    referer: Option<&str>,
+    unavailable_ms: &[u64],
+    missing_ms: &[u64],
+) -> Result<reqwest::Response, String> {
+    let academic = Url::parse(url)
+        .ok()
+        .filter(|u| u.host_str() == Some("aa.bjtu.edu.cn"));
+    let mut unavailable = unavailable_ms.iter();
+    let mut missing = missing_ms.iter();
+    loop {
+        let mut request = client.get(url);
+        if let Some(referer) = referer {
+            request = request.header("Referer", referer);
+        }
+        let response = request.send().await.map_err(network_error)?;
+        let status = response.status().as_u16();
+        // 认证跳转由原会话处理，只有教务原地址可以重发。
+        if academic.as_ref() != Some(response.url()) {
+            return response.error_for_status().map_err(network_error);
+        }
+        if status == 401 {
+            return Err(AUTH_EXPIRED.into());
+        }
+        let delay = match status {
+            503 => unavailable.next(),
+            404 => missing.next(),
+            _ => None,
+        };
+        if let Some(ms) = delay {
+            drop(response);
+            tokio::time::sleep(Duration::from_millis(*ms)).await;
+        } else {
+            return response.error_for_status().map_err(network_error);
+        }
     }
-    request
-        .send()
-        .await
-        .map_err(network_error)?
-        .error_for_status()
-        .map_err(network_error)
 }
 async fn data_text(session: &Session, url: &str) -> Result<String, String> {
     let response = get(session, url, Some(&format!("{AA}/notice/item/"))).await?;
@@ -445,12 +493,16 @@ async fn fetch_grades(session: &Session) -> Result<Vec<Value>, String> {
     Ok(parsers::merge_grades(groups))
 }
 async fn fetch_courses(session: &Session) -> Result<Vec<Value>, String> {
-    let teacher_body = data_text(
+    let teachers = match data_text(
         session,
         &format!("{AA}/course_selection/courseselectabsent/absent_list/"),
     )
-    .await?;
-    let teachers = parsers::teachers(&teacher_body);
+    .await
+    {
+        Ok(body) => parsers::teachers(&body),
+        Err(error) if error == AUTH_EXPIRED => return Err(error),
+        Err(_) => HashMap::new(),
+    };
     let mut items = Vec::new();
     let mut colors = HashMap::new();
     for (path, selection) in [
@@ -1130,6 +1182,7 @@ pub fn run() {
             campus::environment_diagnostics,
             files::download_resource_tree,
             files::course_notices,
+            files::course_notice_attachment,
             files::teaching_calendar,
             exports::export_calendar,
             exports::archive_homework,
@@ -1181,6 +1234,80 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    async fn academic_fixture(host: &str, statuses: &[u16]) -> Result<reqwest::Response, String> {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected = statuses.len();
+        let statuses = statuses.to_owned();
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for status in statuses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut bytes = [0; 2048];
+                stream.read(&mut bytes).unwrap();
+                assert!(bytes.starts_with(b"GET "));
+                seen.send(status).unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            }
+        });
+        let client = Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let result =
+            get_with_backoff(&client, &format!("http://{host}/"), None, &[0; 3], &[0; 4]).await;
+        assert_eq!(requests.try_iter().count(), expected);
+        result
+    }
+
+    #[tokio::test]
+    async fn academic_get_has_independent_404_and_503_budgets() {
+        let response =
+            academic_fixture("aa.bjtu.edu.cn", &[404, 503, 404, 503, 404, 503, 404, 200])
+                .await
+                .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        for (status, count) in [(404, 5), (503, 4)] {
+            let error = academic_fixture("aa.bjtu.edu.cn", &vec![status; count])
+                .await
+                .unwrap_err();
+            assert!(error.contains(&format!("HTTP {status}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn academic_get_stops_at_auth_redirect_and_non_academic_errors() {
+        assert_eq!(
+            academic_fixture("aa.bjtu.edu.cn", &[401])
+                .await
+                .unwrap_err(),
+            AUTH_EXPIRED
+        );
+        assert_eq!(
+            academic_fixture("aa.bjtu.edu.cn", &[302])
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+            302
+        );
+        for (host, status) in [
+            ("aa.bjtu.edu.cn", 403),
+            ("aa.bjtu.edu.cn", 500),
+            ("mis.bjtu.edu.cn", 404),
+            ("mis.bjtu.edu.cn", 503),
+        ] {
+            let error = academic_fixture(host, &[status]).await.unwrap_err();
+            assert!(error.contains(&format!("HTTP {status}")));
+        }
+    }
+
     #[tokio::test]
     async fn academic_requests_wait_for_authentication_then_continue() {
         use std::{

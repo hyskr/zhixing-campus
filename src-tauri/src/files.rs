@@ -107,6 +107,7 @@ pub async fn course_notices(
             .iter()
             .map(|row| {
                 json!({
+                    "id": string(&row["id"]),
                     "title": string(&row["name"]),
                     "author": string(&row["user_name"]),
                     "date": string(&row["createDate"]),
@@ -115,6 +116,133 @@ pub async fn course_notices(
             })
             .collect());
     }
+}
+
+pub(super) const NOTICE_DOWNLOAD: &str = "http://123.121.147.7:88/ve/download.shtml";
+
+fn notice_filename(disposition: &str) -> String {
+    static PARAM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(?:^|;)\s*(filename\*?)\s*=\s*(?:"([^"]*)"|([^;]*))"#).unwrap()
+    });
+    let mut name = None;
+    for param in PARAM.captures_iter(disposition) {
+        let extended = param[1].ends_with('*');
+        let raw = param
+            .get(2)
+            .or_else(|| param.get(3))
+            .unwrap()
+            .as_str()
+            .trim();
+        let raw = if extended {
+            raw.splitn(3, '\'')
+                .nth(2)
+                .unwrap_or(raw)
+                .replace('+', "%2B")
+        } else {
+            raw.to_owned()
+        };
+        let mut url = Url::parse(NOTICE_DOWNLOAD).unwrap();
+        // 将整个文件名作为单个字段解码，保留名称中的 & 和 =。
+        url.set_query(Some(&raw.replace('&', "%26").replace('=', "%3D")));
+        let Some((decoded, _)) = url.query_pairs().next() else {
+            continue;
+        };
+        let decoded = decoded.trim();
+        if !decoded.is_empty() {
+            if extended {
+                return decoded.to_owned();
+            }
+            name = Some(decoded.to_owned());
+        }
+    }
+    name.unwrap_or_else(|| "通知附件".into())
+}
+
+pub(super) fn notice_login(response: &reqwest::Response) -> bool {
+    response.status().as_u16() == 401
+        || response.status().is_redirection()
+            && response
+                .headers()
+                .get("location")
+                .and_then(|location| response.url().join(location.to_str().ok()?).ok())
+                .is_some_and(|url| {
+                    is_login_url(&url) || url.path().to_ascii_lowercase().contains("login")
+                })
+}
+
+pub(super) fn is_notice_file(response: &reqwest::Response) -> bool {
+    let content_type = response
+        .headers()
+        .get("content-type")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    response.status().is_success()
+        && response.content_length() != Some(0)
+        && (response.headers().contains_key("content-disposition")
+            || !content_type.contains("html") && !content_type.contains("json"))
+}
+
+// https://github.com/s1y4x1/BJTU-course-assistant/commit/8f3ca65a
+async fn probe_notice(
+    client: &Client,
+    endpoint: &str,
+    notice_id: &str,
+) -> Result<Option<Value>, String> {
+    for key in ["fileId", "id"] {
+        let mut response = client
+            .get(endpoint)
+            .query(&[("p", "courseNotice"), (key, notice_id)])
+            .header("Referer", "http://123.121.147.7:88/ve/")
+            .send()
+            .await
+            .map_err(network_error)?;
+        if notice_login(&response) {
+            return Err(AUTH_EXPIRED.into());
+        }
+        if response.status().is_redirection() || response.status().as_u16() == 404 {
+            continue;
+        }
+        response = response.error_for_status().map_err(network_error)?;
+        if !is_notice_file(&response) {
+            continue;
+        }
+        let name = notice_filename(
+            response
+                .headers()
+                .get("content-disposition")
+                .and_then(|v| std::str::from_utf8(v.as_bytes()).ok())
+                .unwrap_or_default(),
+        );
+        if response
+            .chunk()
+            .await
+            .map_err(network_error)?
+            .is_some_and(|data| !data.is_empty())
+        {
+            return Ok(Some(json!({"url":response.url().as_str(), "name":name})));
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn course_notice_attachment(
+    username: String,
+    course_id: String,
+    notice_id: String,
+    state: tauri::State<'_, CampusState>,
+) -> Result<Option<Value>, String> {
+    let notice_id = notice_id.trim();
+    if notice_id.is_empty() {
+        return Err("通知编号不能为空".into());
+    }
+    let session = get_session(&state, &username)?;
+    let smart = smart_session(&session).await?;
+    if !smart.courses.iter().any(|c| string(&c["id"]) == course_id) {
+        return Err("该课程不在当前账号的课程列表中，请同步课程列表".into());
+    }
+    probe_notice(&session.notice_client, NOTICE_DOWNLOAD, notice_id).await
 }
 
 async fn notice_page(
@@ -271,4 +399,92 @@ pub async fn file_bytes(
         .await
         .map_err(network_error)?;
     Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notice_names_prefer_extended_filename_and_decode_both_forms() {
+        assert_eq!(
+            notice_filename("attachment; filename=fallback; filename*=UTF-8'zh'%E8%AF%BE+%20A.pdf"),
+            "课+ A.pdf"
+        );
+        assert_eq!(
+            notice_filename(r#"attachment; Filename="a;b&c+%E8%AF%BE.zip""#),
+            "a;b&c 课.zip"
+        );
+        assert_eq!(
+            notice_filename("attachment; filename=%E8%AF%BE%20A.doc"),
+            "课 A.doc"
+        );
+        assert_eq!(notice_filename("attachment"), "通知附件");
+    }
+
+    async fn fixture(responses: Vec<&'static str>) -> Result<Option<Value>, String> {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!(
+            "http://{}/ve/download.shtml",
+            listener.local_addr().unwrap()
+        );
+        std::thread::spawn(move || {
+            for (key, response) in ["fileId", "id"].into_iter().zip(responses) {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+                assert_eq!(
+                    lines.next().unwrap(),
+                    format!("GET /ve/download.shtml?p=courseNotice&{key}=a%26id%3Db HTTP/1.1")
+                );
+                assert!(lines
+                    .take_while(|l| !l.is_empty())
+                    .any(|l| l.eq_ignore_ascii_case("Referer: http://123.121.147.7:88/ve/")));
+                write!(stream, "HTTP/1.1 {response}").unwrap();
+            }
+        });
+        let client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        probe_notice(&client, &endpoint, "a&id=b").await
+    }
+
+    #[tokio::test]
+    async fn notice_probe_skips_empty_or_non_file_responses_and_falls_back_to_id() {
+        for first in [
+            "404 Not Found\r\n\r\n",
+            "200 OK\r\nContent-Length: 0\r\n\r\n",
+            "200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "200 OK\r\nContent-Type: text/HTML\r\n\r\n<body>",
+            "200 OK\r\nContent-Type: application/json\r\n\r\n{}",
+            "302 Found\r\nLocation: https://example.org/path\r\n\r\n",
+        ] {
+            let value = fixture(vec![first, "200 OK\r\nContent-Disposition: attachment; filename=A.pdf\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\nabc"]).await.unwrap().unwrap();
+            assert!(string(&value["url"]).ends_with("?p=courseNotice&id=a%26id%3Db"));
+            assert_eq!(value["name"], "A.pdf");
+        }
+        let file = fixture(vec!["200 OK\r\nContent-Length: 3\r\n\r\nabc"])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(file["name"], "通知附件");
+        assert!(string(&file["url"]).contains("fileId="));
+        assert!(fixture(vec!["404 Not Found\r\n\r\n"; 2])
+            .await
+            .unwrap()
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn notice_probe_stops_on_login_redirects_and_unauthorized() {
+        for response in [
+            "401 Unauthorized\r\n\r\n",
+            "302 Found\r\nLocation: /ve/login.shtml\r\n\r\n",
+            "302 Found\r\nLocation: https://cas.bjtu.edu.cn/auth/login\r\n\r\n",
+        ] {
+            assert_eq!(fixture(vec![response]).await.unwrap_err(), AUTH_EXPIRED);
+        }
+    }
 }

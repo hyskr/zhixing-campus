@@ -244,11 +244,12 @@ export function Select({
 }
 
 export interface SelectTriggerProps {
+  "aria-label"?: string;
   className?: string;
   children: ReactNode;
 }
 
-export function SelectTrigger({ className, children }: SelectTriggerProps) {
+export function SelectTrigger({ className, children, "aria-label": ariaLabel }: SelectTriggerProps) {
   const ctx = useSelectContext("SelectTrigger");
   const isTop = ctx.placement === "top";
   // The edge facing the panel flattens while the panel is attached to it and
@@ -268,6 +269,7 @@ export function SelectTrigger({ className, children }: SelectTriggerProps) {
       id={ctx.triggerId}
       data-slot="select-trigger"
       disabled={ctx.disabled}
+      aria-label={ariaLabel}
       aria-haspopup="listbox"
       aria-expanded={ctx.open}
       aria-controls={ctx.listId}

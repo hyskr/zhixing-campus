@@ -188,3 +188,11 @@ Android 平台桥接为本项目实现，依照 Tauri 移动插件和 Android Ke
 ## 2026-12-06 上游维护跟进
 
 两次巡检覆盖 11 个仓库，课程助手从 `3e526e0c` 经 `e1274d94` 更新至 `9e276e5b`，KMP 主分支从 `81889415` 更新至 `1bd26b1c`。本轮吸收实时周次、作业正文与复制、智慧课程空列表解析、上传错误提示和附件校验。[课程助手源码](https://github.com/s1y4x1/BJTU-course-assistant/tree/9e276e5b) · [KMP 源码](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/tree/1bd26b1c) · [12 月 2 日与 6 日上游维护对照](../research/upstream-20261206.md)
+
+## 2026-12-17 上游维护跟进
+
+- [KMP a139d42f](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/a139d42f) 对应教务 GET 请求的 404 / 503 独立退避和教师映射页降级。
+- [课程助手 8f3ca65a](https://github.com/s1y4x1/BJTU-course-assistant/commit/8f3ca65a) 仅参考课程通知附件的查询参数和下载方式。
+- [课程助手 96baf978](https://github.com/s1y4x1/BJTU-course-assistant/commit/96baf978) 对应同一作业已提交附件的复用限制。
+
+11 个仓库的默认分支变动、实现差异和验证范围见 [12 月 17 日上游维护对照](../research/upstream-20261217.md)。
