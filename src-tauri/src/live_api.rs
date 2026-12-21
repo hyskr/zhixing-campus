@@ -739,7 +739,7 @@ async fn saved_account_read_suite() {
             started,
             original
                 .password(&id)
-                .ok_or("未保存密码或系统凭据库不可读取".into()),
+                .and_then(|v| v.ok_or("未保存密码或系统凭据库不可读取".into())),
             |_| format!("从 {} 读取，密码不写入报告", original.mode(&id)),
         );
         let Some(password) = password else { continue };
@@ -751,7 +751,8 @@ async fn saved_account_read_suite() {
                 mode: "session".into(),
                 login_method: "sso".into(),
                 password: Some(password.clone()),
-                quick: original.quick(&id),
+                quick: original.quick(&id).unwrap_or_default(),
+                network: None,
             },
         );
         let state = CampusState {
@@ -957,10 +958,10 @@ async fn file_space_roundtrip() -> Result<(), String> {
     let data = cli_install::default_data_directory()?;
     let saved = credentials::Store::load(data.join("credentials.json"));
     let temp = tempfile::tempdir().map_err(|e|e.to_string())?;
-    let password = saved.password(&id).ok_or("该账号无已保存密码")?;
+    let password = saved.password(&id)?.ok_or("该账号无已保存密码")?;
     let credentials = Arc::new(credentials::Store::default());
     credentials.records.lock().unwrap().insert(id.clone(), credentials::Record {
-        mode: "session".into(), login_method: "sso".into(), password: None, quick: saved.quick(&id)
+        mode: "session".into(), login_method: "sso".into(), password: None, quick: saved.quick(&id)?, network: None
     });
     let filename = format!("{id}.cookies.json");
     if data.join("sessions").join(&filename).is_file() {

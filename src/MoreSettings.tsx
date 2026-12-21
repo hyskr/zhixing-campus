@@ -180,7 +180,7 @@ export default function MoreSettings({ account }: { account?: Account }) {
         <label className="setting-row">
           <span>
             <strong>启用自动重连</strong>
-            <small>校园网密码保存在系统凭据库。</small>
+            <small>上网密码沿用同名账号的保存方式，未设置时使用系统凭据库。</small>
           </span>
           <Switch
             ariaLabel="启用校园网自动重连"

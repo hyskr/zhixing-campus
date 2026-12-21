@@ -363,14 +363,15 @@ pub async fn open_school_page(
     }
 }
 #[tauri::command]
-pub async fn network_credentials(account: String, password: String) -> Result<(), String> {
+pub async fn network_credentials(
+    account: String,
+    password: String,
+    state: tauri::State<'_, CampusState>,
+) -> Result<(), String> {
     if account.trim().is_empty() || password.is_empty() {
         return Err("请填写上网账号和密码".into());
     }
-    keyring::Entry::new("cn.zhixing.bjtu.network", &account)
-        .map_err(|e| e.to_string())?
-        .set_password(&password)
-        .map_err(|e| e.to_string())
+    state.credentials.set_network_password(&account, &password)
 }
 pub fn network_response(body: &str) -> Result<Value, String> {
     let text = body.trim();
@@ -384,16 +385,17 @@ pub fn network_response(body: &str) -> Result<Value, String> {
         json!({"online":online,"connected":root["result"]==1,"message":string(&root["msg"]),"checkedAt":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis()}),
     )
 }
-// 参考来源：参考 eportal 登录参数、定时认证与成功通知；使用 Tokio 和系统钥匙串。
+// 参考来源：参考 eportal 登录参数、定时认证与成功通知；使用 Tokio 和统一凭据存储。
 // https://github.com/s1y4x1/BJTU-course-assistant/blob/3a7748fb558667b7d2e27ce4e502e1c350b5a553/modules/campusnet/background.js
 pub async fn reconnect(
     app: &tauri::AppHandle,
     prefs: &settings::Preferences,
+    manual: bool,
 ) -> Result<Value, String> {
-    let password = keyring::Entry::new("cn.zhixing.bjtu.network", &prefs.network_account)
-        .map_err(|e| e.to_string())?
-        .get_password()
-        .map_err(|_| "请先保存校园网上网密码")?;
+    let Some(password) = app.state::<CampusState>()
+        .credentials.network_password(&prefs.network_account, manual)? else {
+        return Ok(Value::Null);
+    };
     let client = tls::campus_client_builder()
         .timeout(Duration::from_secs(15))
         .build()
@@ -434,7 +436,7 @@ pub async fn reconnect_network(
     state: tauri::State<'_, CampusState>,
 ) -> Result<Value, String> {
     let prefs = state.preferences.lock().unwrap().clone();
-    reconnect(&app, &prefs).await
+    reconnect(&app, &prefs, true).await
 }
 #[tauri::command]
 pub fn network_status(state: tauri::State<'_, Features>) -> Value {
@@ -466,7 +468,7 @@ pub fn start_background(app: tauri::AppHandle) {
             if prefs.network_reconnect && last_network.elapsed().as_secs() >= prefs.network_interval
             {
                 last_network = std::time::Instant::now();
-                if let Err(error) = reconnect(&app, &prefs).await {
+                if let Err(error) = reconnect(&app, &prefs, false).await {
                     let status = json!({"online":false,"message":error});
                     *app.state::<Features>().network.lock().unwrap() = status.clone();
                     let _ = app.emit("campus-network-status", status);
@@ -559,7 +561,7 @@ pub async fn environment_diagnostics(
     let _ = fs::remove_file(&check);
     results.push(json!({"id":"directory","name":"数据目录","ok":write.is_ok(),"detail":state.directory.parent().unwrap().to_string_lossy()}));
     if let Some(id) = username {
-        results.push(json!({"id":"credentials","name":"登录凭据","ok":state.credentials.password(&id).is_some(),"detail":format!("保存方式：{}",state.credentials.mode(&id))}));
+        results.push(state.credentials.diagnostics(&id));
     }
     Ok(results)
 }

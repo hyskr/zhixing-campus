@@ -39,6 +39,13 @@ pub async fn current_user(session: &Session) -> Result<bool, String> {
 // https://github.com/s1y4x1/BJTU-course-assistant/blob/3a7748fb558667b7d2e27ce4e502e1c350b5a553/modules/ve/login-service.js
 // https://github.com/s1y4x1/BJTU-course-assistant/blob/3a7748fb558667b7d2e27ce4e502e1c350b5a553/modules/ve/login-utils.js
 pub async fn restore(session: &Session) -> Result<bool, String> {
+    restore_with(session, async |token| verify_token(session, token).await).await
+}
+
+pub(super) async fn restore_with(
+    session: &Session,
+    verify: impl AsyncFnOnce(&str) -> Result<bool, String>,
+) -> Result<bool, String> {
     if !session
         .preferences
         .lock()
@@ -47,32 +54,37 @@ pub async fn restore(session: &Session) -> Result<bool, String> {
     {
         return Ok(false);
     }
-    let token = session
-        .quick
-        .lock()
-        .map_err(|e| e.to_string())?
-        .clone()
-        .or_else(|| session.credentials.quick(&session.username));
-    let Some(token) = token else { return Ok(false) };
+    let cached = session.quick.lock().map_err(|e| e.to_string())?.clone();
+    let token = match cached {
+        Some(token) => token,
+        None => match session.credentials.quick(&session.username)? {
+            Some(token) => token,
+            None => return Ok(false),
+        },
+    };
+    let valid = verify(&token).await?;
+    *session.quick.lock().map_err(|e| e.to_string())? = valid.then_some(token);
+    if !valid {
+        session.credentials.invalidate_quick(&session.username);
+    }
+    Ok(valid)
+}
+
+async fn verify_token(session: &Session, token: &str) -> Result<bool, String> {
     session
         .client
         .get("http://123.121.147.7:88/ve/s.shtml")
         .query(&[
             ("loginType", "2"),
             ("login", "main_2"),
-            ("username", token.as_str()),
+            ("username", token),
         ])
         .send()
         .await
         .map_err(network_error)?
         .error_for_status()
         .map_err(network_error)?;
-    if current_user(session).await? {
-        return Ok(true);
-    }
-    *session.quick.lock().map_err(|e| e.to_string())? = None;
-    session.credentials.forget_quick(&session.username)?;
-    Ok(false)
+    current_user(session).await
 }
 // 主入口失败后经本科教学平台连接智慧课程；登录过期直接交由 SSO 续期。
 // https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/blob/4046df747c51436aeb3432ef21f7e449736d660d/multiplatform/shared/src/commonMain/kotlin/team/bjtuss/bjtuselfservice/shared/data/homework/SmartPlatformHandshake.kt
@@ -267,15 +279,7 @@ pub async fn enter_from_mis(session: &Session) -> Result<(), String> {
         }
     };
     if let Some(token) = token {
-        let prior = session
-            .quick
-            .lock()
-            .map_err(|e| e.to_string())?
-            .clone()
-            .or_else(|| session.credentials.quick(&session.username));
-        if prior.as_deref() != Some(&token) {
-            session.credentials.put_quick(&session.username, &token)?;
-        }
+        session.credentials.put_quick(&session.username, &token)?;
         *session.quick.lock().map_err(|e| e.to_string())? = Some(token);
     }
     Ok(())

@@ -316,6 +316,7 @@ fn password(args: &Args, state: &CampusState, id: &str) -> Result<String> {
         return state
             .credentials
             .password(id)
+            .map_err(local)?
             .ok_or_else(|| fail("AUTH_REQUIRED", "本机没有可读取的已保存密码", 3));
     }
     if args.has("password-stdin") {

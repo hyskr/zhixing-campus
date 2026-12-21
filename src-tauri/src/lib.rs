@@ -1027,7 +1027,7 @@ async fn saved_password(
     state: tauri::State<'_, CampusState>,
 ) -> Result<Option<String>, String> {
     valid_username(&username)?;
-    Ok(state.credentials.password(&username))
+    state.credentials.password(&username)
 }
 #[tauri::command]
 async fn remove_account(
@@ -1052,14 +1052,7 @@ async fn remove_account(
         .lock()
         .map_err(|e| e.to_string())?
         .remove(&username);
-    state.credentials.forget(&username)?;
-    let entry = keyring::Entry::new("cn.zhixing.bjtu", &username).map_err(|e| e.to_string())?;
-    if let Err(error) = entry.delete_credential() {
-        if !matches!(error, keyring::Error::NoEntry) {
-            return Err(error.to_string());
-        }
-    }
-    Ok(())
+    state.credentials.forget(&username)
 }
 #[tauri::command]
 fn supports_in_app_update() -> bool {
