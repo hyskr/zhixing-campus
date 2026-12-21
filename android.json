@@ -1,9 +1,9 @@
 {
-  "version": "0.24.0",
-  "versionCode": 24000,
-  "notes": "# 知行 Campus Android 0.24.0\n\n- 修复课程回放列表无法上下滑动的问题。点按列表中的下载按钮可保存单节教师视角，勾选多节后可选择教师、课件或学生视角批量下载。\n- 展开课程通知时才检查附件，点按附件即可下载到手机。\n- 教务系统 `aa` 偶发返回 404 或 503 时会自动重试，等待时间逐次延长。教师名单读取失败时，课表仍保留课程自带的教师信息。\n- 同一作业已提交的附件无法重复勾选，也不会自动选中，仍可用于其他作业。\n",
-  "date": "2026-12-17T15:22:49.216Z",
-  "size": 32095381,
-  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.24.0",
-  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.24.0/zhixing-campus_0.24.0_android-arm64.apk"
+  "version": "0.24.1",
+  "versionCode": 24001,
+  "notes": "# 知行 Campus Android 0.24.1\n\n- 使用 Android 安全存储时，应用通过 Android Keystore 保护主密钥，登录密码、智慧课程令牌和校园网密码保存在本地 AES-256-GCM 加密凭据库中。旧凭据按需迁移。\n- 自动续期复用本次运行中已读取的密码，凭据未变时跳过写入。智慧课程极速登录会缓存有效令牌，验证失败时不再删除安全存储中的旧条目。\n- 校园网密码沿用同名账号的保存方式。密码缺失或无法读取时暂停自动重连，手动连接或重新保存密码后可恢复。\n- 环境诊断不再读取登录密码，移除账号时不再重复清理旧凭据。\n",
+  "date": "2026-12-21T05:13:05.100Z",
+  "size": 32128073,
+  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.24.1",
+  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.24.1/zhixing-campus_0.24.1_android-arm64.apk"
 }
