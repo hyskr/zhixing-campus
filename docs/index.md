@@ -44,3 +44,4 @@
 - [0.23.1 校园连接与登录前更新](releases/0.23.1.md) · [Android 0.23.1](releases/android-0.23.1.md) · [界面 0.23.1](releases/frontend/0.23.1.md)
 - [0.23.2 教学周推算、作业复制与附件校验](releases/0.23.2.md) · [Android 0.23.2](releases/android-0.23.2.md) · [界面 0.23.2](releases/frontend/0.23.2.md)
 - [0.24.0 回放批量下载、通知附件与教务重试](releases/0.24.0.md) · [Android 0.24.0](releases/android-0.24.0.md) · [界面 0.24.0](releases/frontend/0.24.0.md)
+- [0.24.1 减少钥匙串授权提示与校园网重连优化](releases/0.24.1.md) · [Android 0.24.1](releases/android-0.24.1.md) · [界面 0.24.1](releases/frontend/0.24.1.md)
