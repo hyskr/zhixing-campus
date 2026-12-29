@@ -78,12 +78,28 @@ pub async fn course_notices(
 ) -> Result<Vec<Value>, String> {
     let session = get_session(&state, &username)?;
     let smart = smart_session(&session).await?;
+    let result = match notice_data(&session, &smart, &course_id).await {
+        Err(error) if error == AUTH_EXPIRED => {
+            let fresh = prepare_smart(&session).await?;
+            notice_data(&session, &fresh, &course_id).await?
+        }
+        result => result?,
+    };
+    save_session(&state, &username, &session)?;
+    Ok(result)
+}
+
+async fn notice_data(
+    session: &Session,
+    smart: &SmartSession,
+    course_id: &str,
+) -> Result<Vec<Value>, String> {
     if !smart.courses.iter().any(|c| string(&c["id"]) == course_id) {
         return Err("该课程不在当前账号的课程列表中，请同步课程列表".into());
     }
     let mut requested_size = None::<usize>;
     loop {
-        let root = notice_page(&session, &smart, &course_id, requested_size).await?;
+        let root = notice_page(session, smart, course_id, requested_size).await?;
         let error = parsers::smart_error_message(&root);
         if error.contains("未登录") || error.contains("重新登录") || error.contains("不合法")
         {
@@ -102,7 +118,6 @@ pub async fn course_notices(
             }
             return Err("课程通知列表不完整，请刷新重试".into());
         }
-        save_session(&state, &username, &session)?;
         return Ok(rows
             .iter()
             .map(|row| {
@@ -158,16 +173,31 @@ fn notice_filename(disposition: &str) -> String {
     name.unwrap_or_else(|| "通知附件".into())
 }
 
-pub(super) fn notice_login(response: &reqwest::Response) -> bool {
-    response.status().as_u16() == 401
-        || response.status().is_redirection()
-            && response
-                .headers()
-                .get("location")
-                .and_then(|location| response.url().join(location.to_str().ok()?).ok())
-                .is_some_and(|url| {
-                    is_login_url(&url) || url.path().to_ascii_lowercase().contains("login")
-                })
+pub(super) async fn notice_login(response: &mut reqwest::Response) -> Result<bool, String> {
+    if response.status().as_u16() == 401 || is_smart_login_url(response.url()) {
+        return Ok(true);
+    }
+    if response.status().is_redirection() {
+        return Ok(response
+            .headers()
+            .get("location")
+            .and_then(|location| response.url().join(location.to_str().ok()?).ok())
+            .is_some_and(|url| {
+                // 保留附件接口的旧登录路由，CommonLogin.aspx 必须通过门户地址校验。
+                let path = url.path().to_ascii_lowercase();
+                is_smart_login_url(&url)
+                    || (path.contains("login") && !path.contains("commonlogin.aspx"))
+            }));
+    }
+    // 附件保持流式下载，只读取被识别为非附件的错误页。
+    if is_notice_file(response) {
+        return Ok(false);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_error)? {
+        body.extend_from_slice(&chunk);
+    }
+    Ok(parsers::expired_bytes(&body))
 }
 
 pub(super) fn is_notice_file(response: &reqwest::Response) -> bool {
@@ -197,7 +227,7 @@ async fn probe_notice(
             .send()
             .await
             .map_err(network_error)?;
-        if notice_login(&response) {
+        if notice_login(&mut response).await? {
             return Err(AUTH_EXPIRED.into());
         }
         if response.status().is_redirection() || response.status().as_u16() == 404 {
@@ -266,18 +296,7 @@ async fn notice_page(
         .send()
         .await
         .map_err(network_error)?;
-    if is_login_url(response.url()) || response.status().as_u16() == 401 {
-        return Err(AUTH_EXPIRED.into());
-    }
-    let raw = response
-        .error_for_status()
-        .map_err(network_error)?
-        .text()
-        .await
-        .map_err(network_error)?;
-    if parsers::expired_page(&raw) {
-        return Err(AUTH_EXPIRED.into());
-    }
+    let raw = smart_text(response, "utf-8").await?;
     parsers::smart_response(&raw)
 }
 
@@ -460,6 +479,7 @@ mod tests {
             "200 OK\r\nContent-Type: text/HTML\r\n\r\n<body>",
             "200 OK\r\nContent-Type: application/json\r\n\r\n{}",
             "302 Found\r\nLocation: https://example.org/path\r\n\r\n",
+            "302 Found\r\nLocation: https://example.org/CommonLogin.aspx\r\n\r\n",
         ] {
             let value = fixture(vec![first, "200 OK\r\nContent-Disposition: attachment; filename=A.pdf\r\nContent-Type: text/html\r\nContent-Length: 100\r\n\r\nabc"]).await.unwrap().unwrap();
             assert!(string(&value["url"]).ends_with("?p=courseNotice&id=a%26id%3Db"));
@@ -481,7 +501,12 @@ mod tests {
     async fn notice_probe_stops_on_login_redirects_and_unauthorized() {
         for response in [
             "401 Unauthorized\r\n\r\n",
+            "200 OK\r\nContent-Type: text/html\r\n\r\n会话结束",
+            "302 Found\r\nLocation: /ve/Timeout.jsp;jsessionid=expired\r\n\r\n",
+            "302 Found\r\nLocation: /ve/s.shtml?loginType=2\r\n\r\n",
             "302 Found\r\nLocation: /ve/login.shtml\r\n\r\n",
+            "302 Found\r\nLocation: /ve/Login.jsp\r\n\r\n",
+            "302 Found\r\nLocation: https://bksycenter.bjtu.edu.cn/CommonLogin.aspx?from=notice\r\n\r\n",
             "302 Found\r\nLocation: https://cas.bjtu.edu.cn/auth/login\r\n\r\n",
         ] {
             assert_eq!(fixture(vec![response]).await.unwrap_err(), AUTH_EXPIRED);

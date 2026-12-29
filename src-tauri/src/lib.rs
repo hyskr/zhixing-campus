@@ -59,6 +59,7 @@ struct Session {
     cookies: Arc<CookieStoreMutex>,
     smart: Arc<Mutex<Option<SmartSession>>>,
     academic_gate: Arc<tokio::sync::RwLock<()>>,
+    academic_last_request: Arc<tokio::sync::Mutex<Option<std::time::Instant>>>,
     smart_gate: Arc<tokio::sync::Mutex<()>>,
     mail_gate: Arc<tokio::sync::Mutex<()>>,
 }
@@ -130,6 +131,7 @@ fn new_session(
         cookies,
         smart: Arc::new(Mutex::new(None)),
         academic_gate: Arc::new(tokio::sync::RwLock::new(())),
+        academic_last_request: Arc::new(tokio::sync::Mutex::new(None)),
         smart_gate: Arc::new(tokio::sync::Mutex::new(())),
         mail_gate: Arc::new(tokio::sync::Mutex::new(())),
     })
@@ -196,6 +198,60 @@ fn is_login_url(url: &Url) -> bool {
             && (url.path().starts_with("/o/authorize") || url.path().starts_with("/sso/login"))
         || url.path().contains("/login/")
 }
+const HTTP_BLOCKED: &str = "请求被学校平台暂时拦截（HTTP 403），请稍后再试";
+
+fn smart_login_path(url: &Url) -> &str {
+    url.path()
+        .split_once(';')
+        .map_or(url.path(), |(path, _)| path)
+}
+
+pub(crate) fn is_smart_login_url(url: &Url) -> bool {
+    let path = smart_login_path(url);
+    is_login_url(url)
+        || quick_login::is_portal_login_url(url)
+        || [
+            "/ve/timeout.jsp",
+            "/ve/login_2.jsp",
+            "/ve/s.shtml",
+            "/timeout.jsp",
+        ]
+        .iter()
+        .any(|login| path.eq_ignore_ascii_case(login))
+}
+
+// 先检查原始字节，再沿用服务器声明的字符集或接口默认编码（批改页为 GB18030）。
+async fn smart_text(response: reqwest::Response, charset: &str) -> Result<String, String> {
+    if is_smart_login_url(response.url()) || response.status().as_u16() == 401 {
+        return Err(AUTH_EXPIRED.into());
+    }
+    let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .cloned();
+    let bytes = response.bytes().await.map_err(network_error)?;
+    if parsers::expired_bytes(&bytes) {
+        return Err(AUTH_EXPIRED.into());
+    }
+    if status == 403 {
+        return Err(HTTP_BLOCKED.into());
+    }
+    if status >= 400 {
+        return Err(format!("学校系统返回 HTTP {status}，请稍后重试"));
+    }
+    let mut buffered = tauri::http::Response::new(bytes);
+    if let Some(value) = content_type {
+        buffered
+            .headers_mut()
+            .insert(reqwest::header::CONTENT_TYPE, value);
+    }
+    reqwest::Response::from(buffered)
+        .text_with_charset(charset)
+        .await
+        .map_err(network_error)
+}
+
 async fn get(
     session: &Session,
     url: &str,
@@ -214,20 +270,31 @@ async fn get_uncoordinated(
     referer: Option<&str>,
 ) -> Result<reqwest::Response, String> {
     get_with_backoff(
-        &session.client,
+        session,
         url,
         referer,
+        350,
         &[1000, 2000, 4000],
-        &[500, 1000, 2000, 4000],
+        &[400, 800, 1500, 2500, 4000],
     )
     .await
 }
 
-// https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/a139d42f
+fn academic_retry_ms(backoff: u64, retry_after: Option<&str>) -> u64 {
+    let seconds = retry_after
+        .map(str::trim)
+        .filter(|value| value.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    backoff.max(seconds.saturating_mul(1000)).min(10_000)
+}
+
+// https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/8be7433a
 async fn get_with_backoff(
-    client: &Client,
+    session: &Session,
     url: &str,
     referer: Option<&str>,
+    interval_ms: u64,
     unavailable_ms: &[u64],
     missing_ms: &[u64],
 ) -> Result<reqwest::Response, String> {
@@ -237,27 +304,59 @@ async fn get_with_backoff(
     let mut unavailable = unavailable_ms.iter();
     let mut missing = missing_ms.iter();
     loop {
-        let mut request = client.get(url);
+        let mut request = session.client.get(url);
         if let Some(referer) = referer {
             request = request.header("Referer", referer);
         }
+        if academic.is_some() && interval_ms > 0 {
+            let mut last = session.academic_last_request.lock().await;
+            if let Some(previous) = *last {
+                let wait = Duration::from_millis(interval_ms).saturating_sub(previous.elapsed());
+                if !wait.is_zero() {
+                    tokio::time::sleep(wait).await;
+                }
+            }
+            *last = Some(std::time::Instant::now());
+        }
         let response = request.send().await.map_err(network_error)?;
         let status = response.status().as_u16();
+        if academic.is_some() || response.url().host_str() == Some("aa.bjtu.edu.cn") {
+            if status == 401 || (status >= 400 && is_login_url(response.url())) {
+                return Err(AUTH_EXPIRED.into());
+            }
+            if status == 403 {
+                let bytes = response.bytes().await.map_err(network_error)?;
+                return Err(if parsers::expired_bytes(&bytes) {
+                    AUTH_EXPIRED
+                } else {
+                    HTTP_BLOCKED
+                }
+                .into());
+            }
+        }
         // 认证跳转由原会话处理，只有教务原地址可以重发。
         if academic.as_ref() != Some(response.url()) {
             return response.error_for_status().map_err(network_error);
         }
-        if status == 401 {
-            return Err(AUTH_EXPIRED.into());
-        }
         let delay = match status {
-            503 => unavailable.next(),
+            429 | 502 | 503 | 504 => unavailable.next(),
             404 => missing.next(),
             _ => None,
         };
         if let Some(ms) = delay {
+            let retry_after = response
+                .headers()
+                .get("Retry-After")
+                .and_then(|v| v.to_str().ok());
+            let wait = academic_retry_ms(*ms, retry_after);
             drop(response);
-            tokio::time::sleep(Duration::from_millis(*ms)).await;
+            if wait > 0 {
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+            }
+        } else if matches!(status, 429 | 503) {
+            return Err(format!(
+                "学校平台当前繁忙或触发限流（HTTP {status}），请稍后重试"
+            ));
         } else {
             return response.error_for_status().map_err(network_error);
         }
@@ -265,6 +364,9 @@ async fn get_with_backoff(
 }
 async fn data_text(session: &Session, url: &str) -> Result<String, String> {
     let response = get(session, url, Some(&format!("{AA}/notice/item/"))).await?;
+    data_response_text(response).await
+}
+async fn data_response_text(response: reqwest::Response) -> Result<String, String> {
     if is_login_url(response.url()) {
         return Err(AUTH_EXPIRED.into());
     }
@@ -439,8 +541,12 @@ async fn finish_login(
     Ok(profile)
 }
 fn authenticated_aa_page(url: &Url, body: &str) -> bool {
+    let path = url.path().to_ascii_lowercase();
     url.host_str() == Some("aa.bjtu.edu.cn")
-        && url.path().trim_end_matches('/') == "/notice/item"
+        && !is_login_url(url)
+        && !["login", "timeout", "error"]
+            .iter()
+            .any(|part| path.contains(part))
         && !parsers::expired_page(body)
 }
 // 参考 AA 认证完成地址与 MIS 跳转表单：
@@ -451,15 +557,17 @@ async fn ensure_aa(session: &Session) -> Result<(), String> {
     let _login = session.academic_gate.write().await;
     let existing = get_uncoordinated(session, &format!("{AA}/notice/item/"), None).await?;
     let existing_url = existing.url().clone();
+    let success = existing.status().is_success();
     let existing_body = existing.text().await.map_err(network_error)?;
-    if authenticated_aa_page(&existing_url, &existing_body) {
+    if success && authenticated_aa_page(&existing_url, &existing_body) {
         return Ok(());
     }
     let module_url = format!("{MIS}/module/module/10/");
     let response = get_uncoordinated(session, &module_url, Some(&format!("{MIS}/home/"))).await?;
     let base = response.url().clone();
+    let success = response.status().is_success();
     let body = response.text().await.map_err(network_error)?;
-    if authenticated_aa_page(&base, &body) {
+    if success && authenticated_aa_page(&base, &body) {
         return Ok(());
     }
     if is_login_url(&base) || parsers::expired_page(&body) {
@@ -474,8 +582,9 @@ async fn ensure_aa(session: &Session) -> Result<(), String> {
     let target = base.join(&action).map_err(|_| "教务跳转地址无效")?;
     let response = get_uncoordinated(session, target.as_str(), Some(&module_url)).await?;
     let final_url = response.url().clone();
+    let success = response.status().is_success();
     let body = response.text().await.map_err(network_error)?;
-    if !authenticated_aa_page(&final_url, &body) {
+    if !success || !authenticated_aa_page(&final_url, &body) {
         return Err(AUTH_EXPIRED.into());
     }
     Ok(())
@@ -493,29 +602,47 @@ async fn fetch_grades(session: &Session) -> Result<Vec<Value>, String> {
     Ok(parsers::merge_grades(groups))
 }
 async fn fetch_courses(session: &Session) -> Result<Vec<Value>, String> {
-    let teachers = match data_text(
-        session,
-        &format!("{AA}/course_selection/courseselectabsent/absent_list/"),
-    )
+    fetch_courses_with(|path| async move {
+        data_text(session, &format!("{AA}/course_selection/{path}")).await
+    })
     .await
-    {
+}
+
+async fn fetch_courses_with<F>(read: impl Fn(String) -> F) -> Result<Vec<Value>, String>
+where
+    F: std::future::Future<Output = Result<String, String>>,
+{
+    let teachers = match read("courseselectabsent/absent_list/".into()).await {
         Ok(body) => parsers::teachers(&body),
         Err(error) if error == AUTH_EXPIRED => return Err(error),
         Err(_) => HashMap::new(),
     };
-    let mut items = Vec::new();
-    let mut colors = HashMap::new();
-    for (path, selection) in [
-        ("courseselect/stuschedule/", false),
-        ("courseselecttask/schedule/", true),
-    ] {
-        let body = data_text(session, &format!("{AA}/course_selection/{path}")).await?;
-        for mut item in parsers::schedule(&body, selection, &teachers)? {
-            let next = ["blue", "purple", "teal", "orange", "rose"][colors.len() % 5];
-            let color = colors.entry(string(&item["name"])).or_insert(next);
-            item["color"] = json!(color);
-            items.push(item);
+    let current_html = read("courseselect/stuschedule/".into()).await?;
+    let mut items = parsers::schedule(&current_html, false, &teachers)?;
+    let selection_html = read("courseselecttask/schedule/".into()).await?;
+    let selection = match parsers::schedule(&selection_html, true, &teachers) {
+        Ok(items) => items,
+        Err(_) if parsers::is_selection_schedule_closed(&selection_html) => {
+            if let Some(next) = parsers::next_semester_schedule_xnxq(&current_html) {
+                // next 仅含经过校验的学期编号和可选后缀，使用固定的教务路径。
+                match read(format!("courseselect/stuschedule/?xnxq={next}")).await {
+                    Ok(html) => parsers::schedule_with_layout(&html, true, false, &teachers)
+                        .unwrap_or_default(),
+                    Err(error) if error == AUTH_EXPIRED => return Err(error),
+                    Err(_) => Vec::new(),
+                }
+            } else {
+                Vec::new()
+            }
         }
+        Err(error) => return Err(error),
+    };
+    items.extend(selection);
+    let mut colors = HashMap::new();
+    for item in &mut items {
+        let next = ["blue", "purple", "teal", "orange", "rose"][colors.len() % 5];
+        let color = colors.entry(string(&item["name"])).or_insert(next);
+        item["color"] = json!(color);
     }
     Ok(items)
 }
@@ -525,41 +652,66 @@ async fn smart_json(
     query: &[(&str, String)],
     session_id: Option<&str>,
 ) -> Result<Value, String> {
-    let mut request = session
-        .client
-        .get(format!("{SMART}/{path}"))
-        .query(query)
-        .header("Accept", "application/json, text/javascript, */*; q=0.01")
-        .header("X-Requested-With", "XMLHttpRequest")
-        .header("Referer", "http://123.121.147.7:88");
-    if let Some(id) = session_id {
-        let current = session
-            .smart
-            .lock()
-            .map_err(|e| e.to_string())?
-            .as_ref()
-            .map(|smart| smart.id.clone())
-            .unwrap_or_else(|| id.into());
-        request = request.header("sessionid", current);
-    }
-    let response = request.send().await.map_err(network_error)?;
-    if is_login_url(response.url()) || matches!(response.status().as_u16(), 401 | 403) {
-        return Err(AUTH_EXPIRED.into());
-    }
-    let response = response.error_for_status().map_err(network_error)?;
-    let fresh_session_id = response
-        .headers()
-        .get("sessionid")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    smart_json_with_backoff(session, path, query, session_id, &[800, 1600], 400).await
+}
+
+// 只有只读 GET 使用此重试策略。上传、提交作业和发信不重放。
+async fn smart_json_with_backoff(
+    session: &Session,
+    path: &str,
+    query: &[(&str, String)],
+    session_id: Option<&str>,
+    unavailable_ms: &[u64],
+    server_error_ms: u64,
+) -> Result<Value, String> {
+    let mut unavailable = unavailable_ms.iter().copied();
+    let mut server_error = Some(server_error_ms);
+    let (body, fresh_session_id) = loop {
+        let mut request = session
+            .client
+            .get(format!("{SMART}/{path}"))
+            .query(query)
+            .header("Accept", "application/json, text/javascript, */*; q=0.01")
+            .header("X-Requested-With", "XMLHttpRequest")
+            .header("Referer", "http://123.121.147.7:88");
+        if let Some(id) = session_id {
+            let current = session
+                .smart
+                .lock()
+                .map_err(|e| e.to_string())?
+                .as_ref()
+                .map(|smart| smart.id.clone())
+                .unwrap_or_else(|| id.into());
+            request = request.header("sessionid", current);
+        }
+        let response = request.send().await.map_err(network_error)?;
+        let status = response.status().as_u16();
+        let fresh = response
+            .headers()
+            .get("sessionid")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = smart_text(response, "utf-8").await;
+        if matches!(&body, Err(error) if error == AUTH_EXPIRED) {
+            return Err(AUTH_EXPIRED.into());
+        }
+        let delay = match status {
+            429 | 502 | 503 | 504 => unavailable.next(),
+            500 => server_error.take(),
+            _ => None,
+        };
+        if let Some(ms) = delay {
+            if ms > 0 {
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            continue;
+        }
+        break (body?, fresh);
+    };
     if let Some(id) = &fresh_session_id {
         if let Some(smart) = session.smart.lock().map_err(|e| e.to_string())?.as_mut() {
             smart.id = id.clone();
         }
-    }
-    let body = response.text().await.map_err(network_error)?;
-    if parsers::expired_page(&body) {
-        return Err(AUTH_EXPIRED.into());
     }
     let mut value = parsers::smart_response(&body)?;
     if value.get("sessionId").is_none() {
@@ -684,12 +836,26 @@ async fn homework_patches(
 ) -> (Vec<Value>, Vec<Value>) {
     let mut patches = Vec::new();
     let mut errors = Vec::new();
+    // 全量与单科同步共用此入口，每轮仅恢复一次，只重读中断的类别。
+    let mut recovery_used = false;
+    let mut refreshed = None;
     for course in courses {
         for (kind, label) in ["作业", "课程设计", "实验"].iter().enumerate() {
             let course_id = string(&course["id"]);
             let name = string(&course["name"]);
             progress(app, username, &format!("正在同步 {name} · {label}"));
-            match fetch_homework_type(session, smart, course, kind).await {
+            let active = refreshed.as_ref().unwrap_or(smart);
+            let mut result = fetch_homework_type(session, active, course, kind).await;
+            if !recovery_used && matches!(&result, Err(error) if error == AUTH_EXPIRED) {
+                recovery_used = true;
+                result = match prepare_smart(session).await {
+                    Ok(new) => {
+                        fetch_homework_type(session, refreshed.insert(new), course, kind).await
+                    }
+                    Err(error) => Err(error),
+                };
+            }
+            match result {
                 Ok(items) => {
                     let patch =
                         json!({"courseId":course_id,"course":name,"type":label,"items":items});
@@ -1227,36 +1393,245 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    async fn academic_fixture(host: &str, statuses: &[u16]) -> Result<reqwest::Response, String> {
-        use std::io::{Read, Write};
+    // 通过本机代理保留真实请求路径和主机名，所有响应都来自内存夹具。
+    pub(super) fn http_session(
+        responses: &[(u16, &str, &[u8])],
+    ) -> (Session, std::sync::mpsc::Receiver<String>) {
+        use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let expected = statuses.len();
-        let statuses = statuses.to_owned();
-        let (seen, requests) = std::sync::mpsc::channel();
+        let replies: Vec<_> = responses
+            .iter()
+            .map(|(code, headers, body)| (*code, headers.to_string(), body.to_vec()))
+            .collect();
+        let (sent, requests) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            for status in statuses {
+            for (code, headers, body) in replies {
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut bytes = [0; 2048];
-                stream.read(&mut bytes).unwrap();
-                assert!(bytes.starts_with(b"GET "));
-                seen.send(status).unwrap();
-                write!(
-                    stream,
-                    "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-                .unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut request = String::new();
+                let mut size = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:")
+                    {
+                        size = length.trim().parse().unwrap();
+                    }
+                    request.push_str(&line);
+                }
+                reader.read_exact(&mut vec![0; size]).unwrap();
+                let _ = sent.send(request);
+                write!(stream, "HTTP/1.1 {code} Test\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                stream.write_all(&body).unwrap();
             }
         });
-        let client = Client::builder()
+        let mut session = new_session(
+            CookieStore::default(),
+            "10001",
+            Arc::new(Mutex::new(settings::Preferences::default())),
+            Arc::new(credentials::Store::default()),
+        )
+        .unwrap();
+        session.client = tls::campus_client_builder()
             .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap())
-            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
-        let result =
-            get_with_backoff(&client, &format!("http://{host}/"), None, &[0; 3], &[0; 4]).await;
-        assert_eq!(requests.try_iter().count(), expected);
+        *session.smart.lock().unwrap() = Some(SmartSession {
+            id: "offline".into(),
+            term: "2026".into(),
+            courses: vec![json!({"id":"c"})],
+        });
+        (session, requests)
+    }
+
+    async fn academic_fixture(host: &str, statuses: &[u16]) -> Result<reqwest::Response, String> {
+        let replies: Vec<_> = statuses.iter().map(|code| (*code, "", &[][..])).collect();
+        let (session, requests) = http_session(&replies);
+        let result = get_with_backoff(
+            &session,
+            &format!("http://{host}/"),
+            None,
+            0,
+            &[0; 3],
+            &[0; 5],
+        )
+        .await;
+        let seen: Vec<_> = requests.try_iter().collect();
+        assert_eq!(seen.len(), statuses.len());
+        assert!(seen.iter().all(|request| request.starts_with("GET ")));
         result
+    }
+
+    #[tokio::test]
+    async fn academic_get_retries_429_502_504_and_five_404s_and_classifies_403_waf() {
+        let host = "aa.bjtu.edu.cn";
+        let response = academic_fixture(host, &[404, 429, 404, 502, 404, 504, 404, 404, 200])
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+        for code in [429, 503] {
+            assert_eq!(
+                academic_fixture(host, &[code; 4]).await.unwrap_err(),
+                format!("学校平台当前繁忙或触发限流（HTTP {code}），请稍后重试")
+            );
+        }
+        assert_eq!(
+            academic_fixture(host, &[403]).await.unwrap_err(),
+            HTTP_BLOCKED
+        );
+        let (session, _) = http_session(&[(403, "", b"<input type=password>")]);
+        assert_eq!(
+            get_with_backoff(
+                &session,
+                "http://aa.bjtu.edu.cn/",
+                None,
+                0,
+                &[0; 3],
+                &[0; 5]
+            )
+            .await
+            .unwrap_err(),
+            AUTH_EXPIRED
+        );
+        assert_eq!(academic_retry_ms(400, Some("2")), 2000);
+        assert_eq!(academic_retry_ms(1500, Some("1")), 1500);
+        assert_eq!(academic_retry_ms(400, Some("12")), 10_000);
+        assert_eq!(academic_retry_ms(400, Some("+7")), 400);
+        assert_eq!(academic_retry_ms(400, Some("1.5")), 400);
+    }
+
+    #[tokio::test]
+    async fn fetch_courses_closed_selection_falls_back_to_next_semester_and_propagates_auth_expired(
+    ) {
+        let grid = |name: &str| {
+            let cells = "<td></td>".repeat(6);
+            let rows = format!("<tr>{}</tr>", "<td></td>".repeat(8)).repeat(6);
+            format!(
+                "<table><tr><th>课表</th></tr><tr><td></td>\
+                 <td><div>A<br><span>{name}</span></div></td>{cells}</tr>{rows}</table>"
+            )
+        };
+        let header = "<button>2026-2027-1</button><a href='?xnxq=2026-2027-1'>当前学期</a><a href='?xnxq=2026-2027-2-X'>下学期</a>";
+        let closed = "<table><tr><td>导航</td></tr></table>选课课表已关闭";
+        let next = grid("下学期");
+        for (link, selection, fallback, expected) in [
+            (true, closed, 200, "next"),
+            (false, closed, 0, "current"),
+            (true, closed, 404, "current"),
+            (true, closed, 401, "expired"),
+            (true, closed, 200, "malformed"),
+            (true, "服务异常", 0, "error"),
+        ] {
+            let current = format!("{}{}", if link { header } else { "" }, grid("本学期"));
+            let mut replies = vec![
+                (200, "", &[][..]),
+                (200, "", current.as_bytes()),
+                (200, "", selection.as_bytes()),
+            ];
+            if fallback != 0 {
+                let body = if expected == "next" {
+                    next.as_bytes()
+                } else {
+                    &[]
+                };
+                replies.extend(vec![
+                    (fallback, "", body);
+                    if fallback == 404 { 6 } else { 1 }
+                ]);
+            }
+            let (session, requests) = http_session(&replies);
+            let session = &session;
+            let result = fetch_courses_with(|path| async move {
+                let url = format!("http://aa.bjtu.edu.cn/course_selection/{path}");
+                let response = get_with_backoff(session, &url, None, 0, &[0; 3], &[0; 5]).await?;
+                data_response_text(response).await
+            })
+            .await;
+            let seen: Vec<_> = requests.try_iter().collect();
+            assert_eq!(seen.len(), replies.len());
+            if fallback != 0 {
+                assert!(seen[3].contains("/courseselect/stuschedule/?xnxq=2026-2027-2-X HTTP/"));
+            }
+            match expected {
+                "expired" => assert_eq!(result.unwrap_err(), AUTH_EXPIRED),
+                "error" => assert!(result.unwrap_err().contains("未能读取课表")),
+                _ => {
+                    let items = result.unwrap();
+                    assert_eq!(items[0]["name"], "本学期");
+                    assert_eq!(items[0]["selection"], false);
+                    if expected == "next" {
+                        assert_eq!(items[1]["name"], "下学期");
+                        assert_eq!(items[1]["selection"], true);
+                        assert_eq!(items[1]["color"], "purple");
+                    } else {
+                        assert_eq!(items.len(), 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn smart_json_retries_transient_503_and_single_500_and_detects_timeout_jsp_and_gbk() {
+        async fn read(replies: &[(u16, &str, &[u8])]) -> Result<Value, String> {
+            let (session, requests) = http_session(replies);
+            let result =
+                smart_json_with_backoff(&session, "test", &[], Some("offline"), &[0; 2], 0).await;
+            assert_eq!(requests.try_iter().count(), replies.len());
+            result
+        }
+        let success = read(&[
+            (503, "", b""),
+            (500, "", b""),
+            (429, "", b""),
+            (200, "sessionid: new\r\n", br#"{"flag":true}"#),
+        ])
+        .await
+        .unwrap();
+        assert_eq!(success["sessionId"], "new");
+        for (status, count) in [(500, 2), (502, 3), (504, 3)] {
+            let err = read(&vec![(status, "", &[][..]); count]).await.unwrap_err();
+            assert!(err.contains(&format!("HTTP {status}")));
+        }
+        assert_eq!(
+            read(&[(403, "", b"Access Denied")]).await.unwrap_err(),
+            HTTP_BLOCKED
+        );
+        assert_eq!(read(&[(401, "", b"")]).await.unwrap_err(), AUTH_EXPIRED);
+        assert_eq!(
+            read(&[(500, "", b"<input type=password>")])
+                .await
+                .unwrap_err(),
+            AUTH_EXPIRED
+        );
+        for status in [200, 403, 503] {
+            assert_eq!(
+                read(&[(status, "", b"\xbb\xe1\xbb\xb0\xbd\xe1\xca\xf8")])
+                    .await
+                    .unwrap_err(),
+                AUTH_EXPIRED
+            );
+        }
+        for path in [
+            "/ve/Timeout.jsp",
+            "/VE/Login_2.JSP;jsessionid=a",
+            "/ve/s.shtml?loginType=2",
+            "/timeout.jsp",
+        ] {
+            assert_eq!(
+                read(&[
+                    (302, &format!("Location: {path}\r\n"), b""),
+                    (200, "", b"{}")
+                ])
+                .await
+                .unwrap_err(),
+                AUTH_EXPIRED
+            );
+        }
     }
 
     #[tokio::test]
@@ -1266,7 +1641,7 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(response.status().as_u16(), 200);
-        for (status, count) in [(404, 5), (503, 4)] {
+        for (status, count) in [(404, 6), (503, 4)] {
             let error = academic_fixture("aa.bjtu.edu.cn", &vec![status; count])
                 .await
                 .unwrap_err();
@@ -1348,7 +1723,17 @@ mod tests {
         server.join().unwrap();
     }
     #[test]
-    fn academic_login_requires_authenticated_home_not_just_aa_host() {
+    fn authenticated_aa_page_accepts_non_login_aa_landing() {
+        assert!(authenticated_aa_page(
+            &Url::parse("https://aa.bjtu.edu.cn/").unwrap(),
+            "教务首页"
+        ));
+        for path in ["LOGIN", "TimeOut.jsp", "server/Error"] {
+            assert!(!authenticated_aa_page(
+                &Url::parse(&format!("https://aa.bjtu.edu.cn/{path}")).unwrap(),
+                ""
+            ));
+        }
         assert!(authenticated_aa_page(
             &Url::parse("https://aa.bjtu.edu.cn/notice/item/?page=1").unwrap(),
             "<h1>教务通知</h1>"

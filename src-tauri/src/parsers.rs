@@ -99,6 +99,19 @@ pub fn expired_page(html: &str) -> bool {
         || html.contains("会话结束")
         || html.contains("session timeout")
 }
+pub fn expired_bytes(bytes: &[u8]) -> bool {
+    const GBK_MESSAGES: &[&[u8]] = &[
+        b"\xbb\xe1\xbb\xb0\xbd\xe1\xca\xf8",         // 会话结束
+        b"\xbb\xe1\xbb\xb0\xca\xa7\xd0\xa7",         // 会话失效
+        b"\xc7\xeb\xd6\xd8\xd0\xc2\xb5\xc7\xc2\xbc", // 请重新登录
+        b"\xc7\xeb\xcf\xc8\xb5\xc7\xc2\xbc",         // 请先登录
+    ];
+    expired_page(&String::from_utf8_lossy(bytes))
+        || (bytes.len() <= 65536
+            && GBK_MESSAGES
+                .iter()
+                .any(|msg| bytes.windows(msg.len()).any(|w| w == *msg)))
+}
 pub fn multiline(html: &str) -> String {
     let html = Regex::new(r"(?i)<br\s*/?>|</(?:p|div|li|tr)\s*>")
         .unwrap()
@@ -231,6 +244,111 @@ pub fn teachers(html: &str) -> HashMap<String, String> {
     }
     result
 }
+fn is_schedule_grid_table(table: ElementRef<'_>) -> bool {
+    let tr = selector("tr");
+    let mut rows = table.select(&tr);
+    let Some(header) = rows.next() else {
+        return false;
+    };
+    let mut columns = 0;
+    let mut weekdays = 0;
+    for cell in header
+        .child_elements()
+        .filter(|cell| matches!(cell.value().name(), "th" | "td"))
+    {
+        columns += 1;
+        let label = text(cell);
+        if matches!(label.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7")
+            || [
+                "星期", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "周天",
+            ]
+            .iter()
+            .any(|day| label.contains(day))
+        {
+            weekdays += 1;
+        }
+    }
+    columns >= 8
+        && weekdays >= 5
+        && (0..7).all(|_| {
+            rows.next().is_some_and(|row| {
+                row.child_elements()
+                    .filter(|cell| cell.value().name() == "td")
+                    .count()
+                    >= 8
+            })
+        })
+}
+
+pub fn is_selection_schedule_closed(html: &str) -> bool {
+    let doc = Html::parse_document(html);
+    let Some(body) = doc.select(&selector("body")).next() else {
+        return false;
+    };
+    let content = body
+        .descendants()
+        .filter_map(|node| {
+            let value = node.value().as_text()?;
+            let parent = node.parent().and_then(ElementRef::wrap)?;
+            (!matches!(parent.value().name(), "script" | "style")).then_some(value.as_ref())
+        })
+        .flat_map(str::split_whitespace)
+        .collect::<String>();
+    [
+        "选课课表已关闭",
+        "选课已关闭",
+        "暂未开放选课",
+        "选课未开放",
+        "未开放选课",
+    ]
+    .iter()
+    .any(|phrase| content.contains(phrase))
+        || (content.contains("选课课表")
+            && [
+                "已关闭",
+                "暂未开放",
+                "未开放",
+                "未开启",
+                "尚未开放",
+                "暂停开放",
+            ]
+            .iter()
+            .any(|phrase| content.contains(phrase)))
+}
+
+pub fn next_semester_schedule_xnxq(current_schedule_html: &str) -> Option<String> {
+    let doc = Html::parse_document(current_schedule_html);
+    let header = doc
+        .select(&selector(".widget-header"))
+        .next()
+        .or_else(|| doc.select(&selector("body")).next())?;
+    let term = Regex::new(r"([0-9]{4})-([0-9]{4})-([12])(?:[^0-9]|$)").unwrap();
+    let active = header
+        .select(&selector("button, .widget-title"))
+        .map(text)
+        .find(|title| term.is_match(title))?;
+    let current = term.captures(&active)?;
+    let next = if &current[3] == "1" {
+        format!("{}-{}-2", &current[1], &current[2])
+    } else {
+        let year = current[2].parse::<u32>().ok()?;
+        format!("{year:04}-{:04}-1", year + 1)
+    };
+    let valid = Regex::new(r"^[0-9]{4}-[0-9]{4}-[12](?:-[A-Za-z0-9_]+)?$").unwrap();
+    let base = reqwest::Url::parse(super::AA).ok()?;
+    for link in header.select(&selector("a[href]")) {
+        let Ok(url) = base.join(link.value().attr("href")?) else {
+            continue;
+        };
+        for (key, value) in url.query_pairs() {
+            if key == "xnxq" && valid.is_match(&value) && value.starts_with(&next) {
+                return Some(value.into_owned());
+            }
+        }
+    }
+    None
+}
+
 // 参考来源：参考教务课表单元格、教学周及节次解析；输出本项目课程结构。
 // https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/blob/6a72b1c4a18d5c6ff6d6f62518f995eb8bcdb865/multiplatform/shared/src/commonMain/kotlin/team/bjtuss/bjtuselfservice/shared/data/course/CourseScheduleHtmlParser.kt
 pub fn schedule(
@@ -238,10 +356,21 @@ pub fn schedule(
     selection: bool,
     teachers: &HashMap<String, String>,
 ) -> Result<Vec<Value>, String> {
+    schedule_with_layout(html, selection, selection, teachers)
+}
+
+pub fn schedule_with_layout(
+    html: &str,
+    selection: bool,
+    use_selection_cell_layout: bool,
+    teachers: &HashMap<String, String>,
+) -> Result<Vec<Value>, String> {
     let doc = Html::parse_document(html);
+    let tables = selector("table");
     let table = doc
-        .select(&selector("table"))
-        .next()
+        .select(&tables)
+        .find(|table| is_schedule_grid_table(*table))
+        .or_else(|| doc.select(&tables).next())
         .ok_or("未能读取课表，已保留上次课表")?;
     let rows = table
         .select(&selector("tr"))
@@ -260,7 +389,7 @@ pub fn schedule(
         }
         for (day_index, col) in cols.into_iter().skip(1).take(7).enumerate() {
             for child in col.children().filter_map(ElementRef::wrap) {
-                let fragment = if selection {
+                let fragment = if use_selection_cell_layout {
                     child
                         .select(&selector("span"))
                         .next()
@@ -275,7 +404,7 @@ pub fn schedule(
                 }
                 let id = text(Html::parse_fragment(segments[0]).root_element());
                 let name_doc = Html::parse_fragment(segments[1]);
-                let name = if selection {
+                let name = if use_selection_cell_layout {
                     text(name_doc.root_element())
                 } else {
                     name_doc
@@ -592,6 +721,102 @@ mod tests {
                 .collect::<String>()
         )
     }
+    #[test]
+    fn selection_closed_with_or_without_navigation_table() {
+        for page in [
+            "选课课表已关闭：请耐心等待~",
+            "<table><tr><td>导航</td></tr></table><h1>选课课表</h1>尚未开放",
+            "<div>暂未开放<span>选课</span></div>",
+            "选课已关闭",
+            "选课未开放",
+            "未开放选课",
+            "选课课表暂停开放",
+        ] {
+            assert!(is_selection_schedule_closed(page), "{page}");
+        }
+        assert!(!is_selection_schedule_closed("<h1>500 服务异常</h1>"));
+        assert!(!is_selection_schedule_closed(
+            "<body>500<script>var msg = '选课已关闭';</script></body>"
+        ));
+        assert!(!is_selection_schedule_closed(&format!(
+            "选课课表{}",
+            grid("")
+        )));
+    }
+
+    #[test]
+    fn next_semester_uses_only_offered_valid_successors() {
+        let page = r#"<div class="widget-header"><button>2026-2027-1 学期</button>
+            <a href="?xnxq=2025-2026-2">历史</a><a href="?xnxq=2026-2027-1">当前</a>
+            <a href="?a=1&amp;xnxq=2026-2027-2-A_1">下一学期</a></div>"#;
+        assert_eq!(
+            next_semester_schedule_xnxq(page).as_deref(),
+            Some("2026-2027-2-A_1")
+        );
+        let spring = "<h3 class='widget-title'>2026-2027-2学期</h3>";
+        let with_link = |value: &str| format!("{spring}<a href='?xnxq={value}'>学期</a>");
+        assert_eq!(
+            next_semester_schedule_xnxq(&with_link("2027-2028-1")).as_deref(),
+            Some("2027-2028-1")
+        );
+        assert_eq!(next_semester_schedule_xnxq(spring), None);
+        for value in [
+            "2026-2027-2",
+            "2026-2027-1",
+            "2027-2028-2",
+            "2027-2028-1-../",
+            "2027-2028-1-%2F",
+            "2027-2028-1-!",
+            "2027-2028-1-",
+            "2027-2028-10",
+        ] {
+            assert_eq!(next_semester_schedule_xnxq(&with_link(value)), None);
+        }
+    }
+
+    #[test]
+    fn next_semester_uses_regular_cells_and_skips_wide_details() {
+        let details = grid("").replace("<th>时间</th>", &"<th>课程明细</th>".repeat(8));
+        let cell = r#"<section>C1 (02)<br><span>数学</span><div style="max-width:180px">第2-4周 <i>李老师</i></div><span class="text-muted">逸夫201</span></section>"#;
+        for labels in [
+            ["周一", "周二", "周三", "周四", "周五", "周六", "周天"],
+            ["1", "2", "3", "4", "5", "6", "7"],
+        ] {
+            let header = format!("<th>节次</th><th>{}</th>", labels.join("</th><th>"));
+            let table = grid(cell).replace("<th>时间</th>", &header);
+            let items = schedule_with_layout(
+                &format!("{details}<table><tr><td>{table}</td></tr></table>"),
+                true,
+                false,
+                &HashMap::new(),
+            )
+            .unwrap();
+            assert_eq!(items.len(), 1);
+            let item = &items[0];
+            assert_eq!(item["selection"], true);
+            assert_eq!(item["id"], "C1 (02)|0|0|true");
+            assert_eq!(item["name"], "数学");
+            assert_eq!(item["teacher"], "李老师");
+            assert_eq!(item["weeks"], "第2-4周");
+            assert_eq!(item["place"], "逸夫201");
+        }
+    }
+
+    #[test]
+    fn expired_bytes_checks_utf8_and_small_gbk_pages() {
+        assert!(expired_bytes("会话结束".as_bytes()));
+        assert!(expired_bytes(
+            b"<title>\xbb\xe1\xbb\xb0\xbd\xe1\xca\xf8</title>"
+        ));
+        assert!(expired_bytes(b"\xbb\xe1\xbb\xb0\xca\xa7\xd0\xa7"));
+        assert!(expired_bytes(b"\xc7\xeb\xd6\xd8\xd0\xc2\xb5\xc7\xc2\xbc"));
+        assert!(expired_bytes(b"\xc7\xeb\xcf\xc8\xb5\xc7\xc2\xbc"));
+        assert!(!expired_bytes(br#"{"STATUS":"0","result":[]}"#));
+        let mut large = b"\xbb\xe1\xbb\xb0\xbd\xe1\xca\xf8".to_vec();
+        large.resize(65537, b' ');
+        assert!(!expired_bytes(&large));
+    }
+
     #[test]
     fn resource_sizes_distinguish_unknown_from_formatted_values() {
         for value in [

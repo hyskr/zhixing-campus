@@ -125,7 +125,13 @@ pub async fn homework_detail(
 ) -> Result<Value, String> {
     let session = get_session(&state, &username)?;
     let smart = smart_session(&session).await?;
-    let result = detail_data(&session, &smart, &course_id, &source_id, kind).await?;
+    let result = match detail_data(&session, &smart, &course_id, &source_id, kind).await {
+        Err(error) if error == AUTH_EXPIRED => {
+            let fresh = prepare_smart(&session).await?;
+            detail_data(&session, &fresh, &course_id, &source_id, kind).await?
+        }
+        result => result?,
+    };
     save_session(&state, &username, &session)?;
     Ok(result)
 }
@@ -168,12 +174,7 @@ pub(super) async fn detail_data(
             .query(&[("method","piGaiDiv"),("upId",source_id),("id",sn.as_str()),("uLevel","1"),("type",kind.to_string().as_str()),("score",string(&raw["score"]).as_str()),("sessionId",smart.id.as_str())])
             .header("sessionid",&smart.id).header("Referer",format!("{SMART}/coursePlatform/coursePlatform.shtml?method=toCoursePlatform&cId={course_id}"))
             .send().await.map_err(network_error)?;
-        let body = response
-            .error_for_status()
-            .map_err(network_error)?
-            .text_with_charset("gb18030")
-            .await
-            .map_err(network_error)?;
+        let body = smart_text(response, "gb18030").await?;
         let parsed = review_html(&body);
         if parsed["available"] == true {
             result["submittedContent"] = parsed["content"].clone();
@@ -422,23 +423,7 @@ pub(super) async fn upload_bytes(
         .send()
         .await
         .map_err(|e| format!("文件已发起上传，未收到学校确认：{}", network_error(e)))?;
-    if is_login_url(response.url())
-        || matches!(
-            response.url().path().rsplit('/').next(),
-            Some("Timeout.jsp" | "Login_2.jsp")
-        )
-    {
-        return Err(AUTH_EXPIRED.into());
-    }
-    let text = response
-        .error_for_status()
-        .map_err(network_error)?
-        .text()
-        .await
-        .map_err(network_error)?;
-    if parsers::expired_page(&text) {
-        return Err(AUTH_EXPIRED.into());
-    }
+    let text = smart_text(response, "utf-8").await?;
     let root = parsers::smart_response(&text).map_err(|_| {
         let message = text.trim();
         if message.is_empty() || message.starts_with('<') {
@@ -524,15 +509,7 @@ pub(super) async fn submit_data(
         .send()
         .await
         .map_err(network_error)?;
-    let body = response
-        .error_for_status()
-        .map_err(network_error)?
-        .text()
-        .await
-        .map_err(network_error)?;
-    if parsers::expired_page(&body) {
-        return Err(AUTH_EXPIRED.into());
-    }
+    let body = smart_text(response, "utf-8").await?;
     let root = parsers::smart_response(&body)?;
     if root["flag"] != true && string(&root["flag"]) != "success" {
         let message = parsers::smart_error_message(&root);
@@ -552,7 +529,13 @@ pub async fn resource_space(
     state: tauri::State<'_, CampusState>,
 ) -> Result<Vec<Value>, String> {
     let session = get_session(&state, &username)?;
-    let result = space_data(&session, &query).await?;
+    let result = match space_data(&session, &query).await {
+        Err(error) if error == AUTH_EXPIRED => {
+            let smart = prepare_smart(&session).await?;
+            space_list(&session, &query, &smart.id).await?
+        }
+        result => result?,
+    };
     save_session(&state, &username, &session)?;
     Ok(result)
 }
@@ -562,6 +545,14 @@ pub(super) async fn space_data(session: &Session, query: &str) -> Result<Vec<Val
         ensure_smart_account(session).await?;
         quick_login::course_session_id(session).await?
     };
+    space_list(session, query, &session_id).await
+}
+
+async fn space_list(
+    session: &Session,
+    query: &str,
+    session_id: &str,
+) -> Result<Vec<Value>, String> {
     let mut root = json!({});
     for rows in [10usize, 0] {
         let rows = if rows == 0 {
@@ -577,7 +568,7 @@ pub(super) async fn space_data(session: &Session, query: &str) -> Result<Vec<Val
             .post(format!(
                 "{SMART}/resourceSpace.shtml?method=resourceSpaceList"
             ))
-            .header("sessionid", &session_id)
+            .header("sessionid", session_id)
             .header("X-Requested-With", "XMLHttpRequest")
             .header("Accept", "application/json, text/javascript, */*; q=0.01")
             .form(&[
@@ -588,24 +579,7 @@ pub(super) async fn space_data(session: &Session, query: &str) -> Result<Vec<Val
             .send()
             .await
             .map_err(network_error)?;
-        if is_login_url(response.url())
-            || matches!(
-                response.url().path().rsplit('/').next(),
-                Some("Timeout.jsp" | "Login_2.jsp")
-            )
-            || response.status().as_u16() == 401
-        {
-            return Err(AUTH_EXPIRED.into());
-        }
-        let body = response
-            .error_for_status()
-            .map_err(network_error)?
-            .text()
-            .await
-            .map_err(network_error)?;
-        if parsers::expired_page(&body) {
-            return Err(AUTH_EXPIRED.into());
-        }
+        let body = smart_text(response, "utf-8").await?;
         root = parsers::smart_response(&body)?;
         let message = parsers::smart_error_message(&root);
         if message.contains("登录") || message.contains("不合法") {
@@ -659,27 +633,33 @@ pub async fn resource_links(
     state: tauri::State<'_, CampusState>,
 ) -> Result<Vec<Value>, String> {
     let session = get_session(&state, &username)?;
+    let result = resource_link_data(&session, items).await?;
+    save_session(&state, &username, &session)?;
+    Ok(result)
+}
+
+async fn resource_link_data(session: &Session, items: Vec<LinkItem>) -> Result<Vec<Value>, String> {
     let mut result = Vec::new();
     for item in items {
         let url = if let Some(url) = item.url.filter(|u| !u.is_empty()) {
             absolute_url(&url)
         } else {
-            let smart = smart_session(&session).await?;
+            let smart = smart_session(session).await?;
             let rp = item.rp_id.as_deref().ok_or("此资源缺少下载标识")?;
             let course_id = item.course_id.as_deref().unwrap_or("");
             // 未开放下载的资源：预览与复制同样改用学校提供的 PDF 转换版地址。
             if item.download_allowed == Some(false) {
-                match media::stream_open_path(&session, &smart, course_id, rp, "").await {
+                match media::stream_open_path(session, &smart, course_id, rp, "").await {
                     Ok(path) if !path.is_empty() => absolute_url(&path),
                     Err(error) if error.contains("登录状态已失效") => return Err(error),
                     _ => {
-                        let ticket = media::ticket(&session, &smart, course_id, rp, "").await?;
-                        absolute_url(&parsers::required(&ticket, "rpUrl")?)
+                        let ticket = media::ticket(session, &smart, course_id, rp, "").await?;
+                        absolute_url(media::ticket_url(&ticket)?)
                     }
                 }
             } else {
-                let ticket = media::ticket(&session, &smart, course_id, rp, "").await?;
-                absolute_url(&parsers::required(&ticket, "rpUrl")?)
+                let ticket = media::ticket(session, &smart, course_id, rp, "").await?;
+                absolute_url(media::ticket_url(&ticket)?)
             }
         };
         let url = media::resource_url(
@@ -689,7 +669,6 @@ pub async fn resource_links(
         );
         result.push(json!({"id":item.id,"name":item.name,"url":url}));
     }
-    save_session(&state, &username, &session)?;
     Ok(result)
 }
 #[tauri::command]
@@ -747,6 +726,88 @@ fn resolve_homework_content(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::http_session;
+
+    #[tokio::test]
+    async fn resource_links_reports_empty_success_without_relogin() {
+        for body in [
+            br#"{"flag":true,"rpUrl":""}"#.as_slice(),
+            br#"{"STATUS":"0","rpUrl":"  "}"#,
+        ] {
+            let (session, requests) = http_session(&[(200, "", body)]);
+            let item = serde_json::from_value(json!({"id":"1","name":"课件","rpId":"r"})).unwrap();
+            assert_eq!(
+                resource_link_data(&session, vec![item]).await.unwrap_err(),
+                "学校暂未提供该资源的下载链接"
+            );
+            assert_eq!(requests.try_iter().count(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn detail_data_detects_expired_review_and_decodes_chinese() {
+        for (status, headers, body, expected) in [
+            (
+                200,
+                "",
+                b"<title>\xbb\xe1\xbb\xb0\xbd\xe1\xca\xf8</title>".as_slice(),
+                "",
+            ),
+            (302, "Location: /ve/Timeout.jsp\r\n", b"", ""),
+            (
+                200,
+                "",
+                b"<div id='stuContent'>\xd6\xd0\xce\xc4</div>",
+                "中文",
+            ),
+            (
+                200,
+                "Content-Type: text/html; charset=utf-8\r\n",
+                "<div id='stuContent'>批改</div>".as_bytes(),
+                "批改",
+            ),
+        ] {
+            let mut replies = vec![
+                (200, "", br#"{"list":[{"id":"h","snId":"sn"}]}"#.as_slice()),
+                (200, "", b"{}"),
+                (status, headers, body),
+            ];
+            if status == 302 {
+                replies.push((200, "", b""));
+            }
+            let (session, requests) = http_session(&replies);
+            let smart = smart_session(&session).await.unwrap();
+            let result = detail_data(&session, &smart, "c", "h", 0).await;
+            assert!(requests
+                .try_iter()
+                .nth(2)
+                .unwrap()
+                .contains("method=piGaiDiv"));
+            if expected.is_empty() {
+                assert_eq!(result.unwrap_err(), AUTH_EXPIRED);
+            } else {
+                assert_eq!(result.unwrap()["submittedContent"], expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn homework_submission_does_not_replay_transient_failures() {
+        let (session, requests) =
+            http_session(&[(200, "", br#"{"list":[{"id":"h"}]}"#), (503, "", b"")]);
+        let smart = smart_session(&session).await.unwrap();
+        let error = submit_data(&session, &smart, "c", "h", 0, "answer", &[])
+            .await
+            .unwrap_err();
+        assert!(error.contains("503"));
+        assert_eq!(
+            requests
+                .try_iter()
+                .filter(|r| r.starts_with("POST "))
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn resolve_homework_content_falls_back_on_null_or_blank() {

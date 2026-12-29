@@ -196,3 +196,11 @@ Android 平台桥接为本项目实现，依照 Tauri 移动插件和 Android Ke
 - [课程助手 96baf978](https://github.com/s1y4x1/BJTU-course-assistant/commit/96baf978) 对应同一作业已提交附件的复用限制。
 
 11 个仓库的默认分支变动、实现差异和验证范围见 [12 月 17 日上游维护对照](../research/upstream-20261217.md)。
+
+## 2026-12-30 上游维护跟进
+
+- [KMP b9466472](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/b9466472)、[8be7433a](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/8be7433a) 对应选课关闭页、下学期课表补读、网格定位、GBK 失效页和教务退避。
+- [KMP a2a17531](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/a2a17531)、[7f3ff219](https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/commit/7f3ff219) 对应智慧课程备用入口、Referer 脱敏、教务认证落地页和限流处理。
+- [课程助手 a2b2e2c3](https://github.com/s1y4x1/BJTU-course-assistant/commit/a2b2e2c3) 对应智慧课程 JSON GET 的 500 重试与读接口会话恢复。[31a73b49](https://github.com/s1y4x1/BJTU-course-assistant/commit/31a73b49)、[4e569af1](https://github.com/s1y4x1/BJTU-course-assistant/commit/4e569af1) 对应空下载链接提示。
+
+11 个仓库的变动、采纳范围和可选功能评估见 [12 月 30 日上游维护对照](../research/upstream-20261230.md)。

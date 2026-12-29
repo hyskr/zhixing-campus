@@ -111,18 +111,7 @@ pub(crate) async fn ticket(
         .send()
         .await
         .map_err(network_error)?;
-    if is_login_url(response.url()) || matches!(response.status().as_u16(), 401 | 403) {
-        return Err(AUTH_EXPIRED.into());
-    }
-    let body = response
-        .error_for_status()
-        .map_err(network_error)?
-        .text()
-        .await
-        .map_err(network_error)?;
-    if parsers::expired_page(&body) {
-        return Err(AUTH_EXPIRED.into());
-    }
+    let body = smart_text(response, "utf-8").await?;
     let root = parsers::smart_response(&body)?;
     let message = parsers::smart_error_message(&root);
     if message.contains("登录") || message.contains("不合法") {
@@ -357,14 +346,14 @@ pub(super) async fn download_response(
     };
     let mut last_error: Option<String> = None;
     for attempt in 0..3u32 {
-        let response = client
+        let mut response = client
             .get(url)
             .header("Referer", &referer)
             .timeout(Duration::from_secs(3600))
             .send()
             .await
             .map_err(network_error)?;
-        if is_login_url(response.url()) || (notice && files::notice_login(&response)) {
+        if is_login_url(response.url()) || (notice && files::notice_login(&mut response).await?) {
             return Err(AUTH_EXPIRED.into());
         }
         let status = response.status().as_u16();
@@ -417,6 +406,14 @@ struct Resolved {
     url: String,
     fallback: Option<String>,
     pdf: bool,
+}
+
+pub(super) fn ticket_url(root: &Value) -> Result<&str, String> {
+    root["rpUrl"]
+        .as_str()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| "学校暂未提供该资源的下载链接".into())
 }
 
 async fn resolve_download(session: &Session, item: &DownloadItem) -> Result<Resolved, String> {
@@ -486,12 +483,12 @@ async fn resolve_download(session: &Session, item: &DownloadItem) -> Result<Reso
             })
             .ok_or("此回放未提供所选视角".into());
     }
-    let url = parsers::required(&root, "rpUrl")?;
+    let url = ticket_url(&root)?;
     if !url.starts_with("http://") && !url.starts_with("https://") {
         return Err("学校未提供有效下载地址".into());
     }
     let prefs = session.preferences.lock().map_err(|e| e.to_string())?;
-    let (url, fallback) = resolved_pair(&url, item.download_allowed, &prefs);
+    let (url, fallback) = resolved_pair(url, item.download_allowed, &prefs);
     Ok(Resolved {
         url,
         fallback,
@@ -528,18 +525,7 @@ pub(crate) async fn stream_open_path(
         .send()
         .await
         .map_err(network_error)?;
-    if is_login_url(response.url()) || matches!(response.status().as_u16(), 401 | 403) {
-        return Err(AUTH_EXPIRED.into());
-    }
-    let body = response
-        .error_for_status()
-        .map_err(network_error)?
-        .text()
-        .await
-        .map_err(network_error)?;
-    if parsers::expired_page(&body) {
-        return Err(AUTH_EXPIRED.into());
-    }
+    let body = smart_text(response, "utf-8").await?;
     let root = parsers::smart_response(&body)?;
     Ok(string(&root["result"]["openPath"]))
 }
@@ -1106,6 +1092,37 @@ pub async fn export_download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn resolve_download_reports_empty_ticket_and_distinguishes_403() {
+        let item: DownloadItem = serde_json::from_value(json!({
+            "id":"1", "name":"课件", "kind":"resource", "rpId":"r"
+        }))
+        .unwrap();
+        for body in [
+            br#"{"flag":true,"rpUrl":""}"#.as_slice(),
+            br#"{"flag":true,"rpUrl":" "}"#,
+        ] {
+            let (session, requests) = crate::tests::http_session(&[(200, "", body)]);
+            assert_eq!(
+                resolve_download(&session, &item).await.err().unwrap(),
+                "学校暂未提供该资源的下载链接"
+            );
+            assert_eq!(requests.try_iter().count(), 1);
+        }
+        for (body, expected) in [
+            ("Access Denied", HTTP_BLOCKED),
+            ("<input type=password>", AUTH_EXPIRED),
+        ] {
+            let (session, _) = crate::tests::http_session(&[(403, "", body.as_bytes())]);
+            let smart = smart_session(&session).await.unwrap();
+            assert_eq!(
+                ticket(&session, &smart, "", "r", "").await.unwrap_err(),
+                expected
+            );
+        }
+    }
+
     #[test]
     fn filename_keeps_chinese_and_replaces_path_separators() {
         assert_eq!(safe_name("课程/第一章:概述.pdf"), "课程_第一章_概述.pdf");

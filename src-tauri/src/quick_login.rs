@@ -8,8 +8,9 @@ pub async fn current_user(session: &Session) -> Result<bool, String> {
         .header("X-Requested-With", "XMLHttpRequest")
         .header("Referer", "http://123.121.147.7:88/ve/")
         .timeout(Duration::from_secs(30))
-        .send().await.map_err(network_error)?
-        .error_for_status().map_err(network_error)?;
+        .send()
+        .await
+        .map_err(network_error)?;
     #[cfg(test)]
     if std::env::var("CAMPUS_PROBE_MODULE").as_deref() == Ok("learning") {
         eprintln!(
@@ -18,7 +19,7 @@ pub async fn current_user(session: &Session) -> Result<bool, String> {
             response.url().path()
         );
     }
-    let body = response.text().await.map_err(network_error)?;
+    let body = smart_text(response, "utf-8").await?;
     let Ok(root) = parsers::smart_response(&body) else {
         return Ok(false);
     };
@@ -88,15 +89,42 @@ async fn verify_token(session: &Session, token: &str) -> Result<bool, String> {
 }
 // 主入口失败后经本科教学平台连接智慧课程；登录过期直接交由 SSO 续期。
 // https://github.com/JasonZhang1225/BJTUselfService-KMP-Refreshed/blob/4046df747c51436aeb3432ef21f7e449736d660d/multiplatform/shared/src/commonMain/kotlin/team/bjtuss/bjtuselfservice/shared/data/homework/SmartPlatformHandshake.kt
+#[cfg(test)]
 const PORTAL_HOME: &str = "https://bksy.bjtu.edu.cn/login_introduce_t.html";
 const PORTAL_BRIDGE: &str =
     "https://bksycenter.bjtu.edu.cn/NoMasterJumpPage.aspx?URL=jwcZhjx&FPC=page:jwcZhjx";
-// 业务系统 OAuth 授权可复用已有 SSO Cookie；授权入口本身不表示登录过期。
+pub(super) fn is_portal_login_url(url: &Url) -> bool {
+    url.scheme() == "https"
+        && url.host_str() == Some("bksycenter.bjtu.edu.cn")
+        && url.port_or_known_default() == Some(443)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.fragment().is_none()
+        && url.path().eq_ignore_ascii_case("/CommonLogin.aspx")
+}
+
+// 握手会经过 OAuth 授权和 /ve/s.shtml 登录入口，业务请求才将它们视为过期。
 fn requires_login(url: &Url) -> bool {
-    is_login_url(url)
+    is_smart_login_url(url)
+        && !smart_login_path(url).eq_ignore_ascii_case("/ve/s.shtml")
         && !(url.host_str() == Some("sso.bjtu.edu.cn")
             && url.path().trim_end_matches('/') == "/o/authorize")
 }
+fn entry_target(target: Url) -> Result<Option<Url>, String> {
+    if requires_login(&target) {
+        return Err(AUTH_EXPIRED.into());
+    }
+    if target
+        .path()
+        .split('/')
+        .nth(1)
+        .is_some_and(|part| part.eq_ignore_ascii_case("CommonLogin.aspx"))
+    {
+        return Err("本科教学平台登录跳转地址无效".into());
+    }
+    Ok(Some(target))
+}
+
 fn next_url(
     url: &Url,
     location: Option<&str>,
@@ -120,10 +148,7 @@ fn next_url(
                 requires_login(&target)
             );
         }
-        if requires_login(&target) {
-            return Err(AUTH_EXPIRED.into());
-        }
-        return Ok(Some(target));
+        return entry_target(target);
     }
     if url.host_str() == Some("123.121.147.7") && url.path() == "/ve/back/coursePlatform/coursePlatform.shtml" {
         // 已到课程首页，页面中的退出按钮也含 location.href。
@@ -132,7 +157,11 @@ fn next_url(
     if parsers::expired_page(body) {
         return Err(AUTH_EXPIRED.into());
     }
-    if portal && url.as_str() == PORTAL_HOME {
+    if portal
+        && url.scheme() == "https"
+        && url.host_str() == Some("bksy.bjtu.edu.cn")
+        && url.path() == "/login_introduce_t.html"
+    {
         return Ok(Some(Url::parse(PORTAL_BRIDGE).unwrap()));
     }
     if url.host_str() == Some("123.121.147.7") && url.path() == "/ve/back/core/main/qx_kl.jsp" {
@@ -147,10 +176,7 @@ fn next_url(
         .and_then(|e| e.value().attr("action"))
     {
         let target = url.join(action).map_err(|_| "智慧课程跳转地址无效")?;
-        if requires_login(&target) {
-            return Err(AUTH_EXPIRED.into());
-        }
-        return Ok(Some(target));
+        return entry_target(target);
     }
     if url.host_str() == Some("123.121.147.7") && matches!(url.path(), "/ve/s.shtml" | "/ve/back/core/main/index.shtml") {
         return script_redirect(url, body);
@@ -162,6 +188,9 @@ fn script_redirect(url: &Url, body: &str) -> Result<Option<Url>, String> {
     let redirect = regex::Regex::new(r#"(?i)(?:location(?:\.href)?\s*=\s*|location\.(?:replace|assign)\s*\(\s*)["']([^"']+)["']"#).unwrap();
     let Some(captures) = redirect.captures(&source) else { return Ok(None) };
     let target = url.join(&captures[1].replace("&amp;", "&")).map_err(|_| "智慧课程跳转地址无效")?;
+    if requires_login(&target) {
+        return Err(AUTH_EXPIRED.into());
+    }
     if target.origin() != url.origin() || !target.path().starts_with("/ve/") {
         return Err("智慧课程首页跳转地址不属于课程平台".into());
     }
@@ -176,19 +205,29 @@ pub async fn course_session_id(session: &Session) -> Result<String, String> {
     let comments = regex::Regex::new(r"(?s)<!--.*?-->").unwrap();
     let function = regex::Regex::new(r"function\s+getCourseList\s*\(").unwrap();
     for _ in 0..15 {
-        let response = get(session, url.as_str(), None).await?;
+        let response = session
+            .client
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(network_error)?;
         let destination = response.url().clone();
-        if requires_login(&destination) { return Err(AUTH_EXPIRED.into()); }
-        let body = response.text().await.map_err(network_error)?;
-        if parsers::expired_page(&body) { return Err(AUTH_EXPIRED.into()); }
+        let body = smart_text(response, "utf-8").await?;
         let source = comments.replace_all(&body, "");
         if let Some(start) = function.find(&source) {
             if let Some(value) = header.captures(&source[start.start()..]) {
                 return Ok(value[1].to_string());
             }
         }
-        let Some(next) = next_url(&destination, None, &body, false)? else { break };
-        if next == destination { break; }
+        let Some(next) = next_url(&destination, None, &body, false)? else {
+            break;
+        };
+        if is_smart_login_url(&next) {
+            return Err(AUTH_EXPIRED.into());
+        }
+        if next == destination {
+            break;
+        }
         url = next;
     }
     Err("智慧课程首页未返回课程接口会话，请重新登录后重试".into())
@@ -250,6 +289,8 @@ async fn follow_entry(
             String::new()
         };
         if let Some(next) = next_url(&url, location.as_deref(), &body, portal)? {
+            url.set_query(None);
+            url.set_fragment(None);
             referer = url.to_string();
             url = next;
             continue;
@@ -287,6 +328,59 @@ pub async fn enter_from_mis(session: &Session) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn portal_common_login_redirect_expires_session_strictly() {
+        let base = Url::parse(PORTAL_BRIDGE).unwrap();
+        for location in [
+            "https://bksycenter.bjtu.edu.cn/CommonLogin.aspx",
+            "/CommonLogin.aspx?returnUrl=x",
+            "/commonlogin.ASPX",
+            "/ve/Timeout.jsp;jsessionid=expired",
+            "/ve/Login_2.jsp",
+        ] {
+            assert_eq!(
+                next_url(&base, Some(location), "", true).unwrap_err(),
+                AUTH_EXPIRED
+            );
+        }
+        for location in [
+            "http://bksycenter.bjtu.edu.cn/CommonLogin.aspx",
+            "https://bksycenter.bjtu.edu.cn:444/CommonLogin.aspx",
+            "https://bksycenter.bjtu.edu.cn.evil.test/CommonLogin.aspx",
+            "https://attacker@bksycenter.bjtu.edu.cn/CommonLogin.aspx",
+            "https://a:b@bksycenter.bjtu.edu.cn/CommonLogin.aspx",
+            "/CommonLogin.aspx/other",
+            "/CommonLogin.aspx#fragment",
+        ] {
+            assert!(!requires_login(&base.join(location).unwrap()), "{location}");
+            assert_ne!(
+                next_url(&base, Some(location), "", true).unwrap_err(),
+                AUTH_EXPIRED
+            );
+        }
+        let entry = "http://123.121.147.7:88/ve/s.shtml?loginType=2&username=example";
+        assert!(is_smart_login_url(&Url::parse(entry).unwrap()));
+        assert!(!requires_login(&Url::parse(entry).unwrap()));
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.read(&mut [0; 2048]).unwrap();
+            stream.write_all(b"HTTP/1.1 302 Found\r\nLocation: https://bksycenter.bjtu.edu.cn/CommonLogin.aspx\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let client = Client::builder()
+            .proxy(reqwest::Proxy::all(format!("http://{address}")).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        assert_eq!(
+            follow_entry(&client, entry, true).await.unwrap_err(),
+            AUTH_EXPIRED
+        );
+        server.join().unwrap();
+    }
+
     #[test]
     fn course_home_is_terminal_even_with_a_logout_handler() {
         let page = Url::parse("http://123.121.147.7:88/ve/back/coursePlatform/coursePlatform.shtml?method=toCoursePlatformIndex").unwrap();
@@ -295,7 +389,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handshake_follows_form_and_http_redirect_without_old_query() {
+    async fn portal_home_with_query_continues_to_bridge_and_strips_referer_query() {
+        let home = Url::parse(&format!("{PORTAL_HOME}?from=sso")).unwrap();
+        assert_eq!(
+            next_url(&home, None, "", true).unwrap().unwrap().as_str(),
+            PORTAL_BRIDGE
+        );
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -306,6 +405,13 @@ mod tests {
                 let mut bytes = [0; 4096];
                 let size = stream.read(&mut bytes).unwrap();
                 let request = String::from_utf8_lossy(&bytes[..size]);
+                if stage > 0 {
+                    let path = if stage == 1 { "module" } else { "bridge" };
+                    let expected = format!("Referer: http://{address}/{path}");
+                    assert!(request
+                        .lines()
+                        .any(|line| line.eq_ignore_ascii_case(&expected)));
+                }
                 paths.push(request.lines().next().unwrap().to_string());
                 let response=match stage{
                     0=>{let body="<form id='redirect' action='/bridge?new=2'></form>";format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len())},
@@ -317,15 +423,18 @@ mod tests {
             paths
         });
         let client = Client::builder()
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        assert!(
-            follow_entry(&client, &format!("http://{address}/module?old=1"), false)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        assert!(follow_entry(
+            &client,
+            &format!("http://{address}/module?old=1#ticket"),
+            true
+        )
+        .await
+        .unwrap()
+        .is_none());
         let paths = worker.join().unwrap();
         assert_eq!(
             paths,
