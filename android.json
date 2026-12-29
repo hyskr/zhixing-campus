@@ -1,9 +1,9 @@
 {
-  "version": "0.24.1",
-  "versionCode": 24001,
-  "notes": "# 知行 Campus Android 0.24.1\n\n- 使用 Android 安全存储时，应用通过 Android Keystore 保护主密钥，登录密码、智慧课程令牌和校园网密码保存在本地 AES-256-GCM 加密凭据库中。旧凭据按需迁移。\n- 自动续期复用本次运行中已读取的密码，凭据未变时跳过写入。智慧课程极速登录会缓存有效令牌，验证失败时不再删除安全存储中的旧条目。\n- 校园网密码沿用同名账号的保存方式。密码缺失或无法读取时暂停自动重连，手动连接或重新保存密码后可恢复。\n- 环境诊断不再读取登录密码，移除账号时不再重复清理旧凭据。\n",
-  "date": "2026-12-21T05:13:05.100Z",
-  "size": 32128073,
-  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.24.1",
-  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.24.1/zhixing-campus_0.24.1_android-arm64.apk"
+  "version": "0.24.2",
+  "versionCode": 24002,
+  "notes": "# 知行 Campus Android 0.24.2\n\n- 选课课表关闭后仍可同步本学期课表。教务页提供下学期链接时自动补读，按星期表头和 7×8 网格定位课表，避免误读导航和课程明细表。\n- 智慧课程备用入口支持带参数的跳转，识别本科教学平台登录页（`CommonLogin.aspx`），并从跳转请求的 Referer 移除查询参数和片段。\n- 课程、作业、通知和资源读取统一识别 `Timeout.jsp`、`Login_2.jsp`、`/ve/s.shtml` 登录跳转和 GBK 编码的“会话结束”页面。\n- 教务请求间隔至少 350 毫秒，遇到限流或临时 404 时分档重试。智慧课程读取遇到临时错误可重试，作业、通知和资源空间读取中途登录失效时尝试恢复一次。HTTP 403 临时拦截会单独提示，上传、交作业和发信均不自动重发。\n- 下载或复制资源链接时，学校返回空地址会提示“学校暂未提供该资源的下载链接”。\n",
+  "date": "2026-12-29T17:13:59.160Z",
+  "size": 32144117,
+  "url": "https://github.com/hyskr/zhixing-campus/releases/tag/android-v0.24.2",
+  "apkUrl": "https://github.com/hyskr/zhixing-campus/releases/download/android-v0.24.2/zhixing-campus_0.24.2_android-arm64.apk"
 }
